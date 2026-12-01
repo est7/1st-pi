@@ -202,6 +202,8 @@ const scenarios = {
   async planModeNonRegular({ cwd }) {
     const agentDir = process.env.PI_CODING_AGENT_DIR;
     const fifo = join(process.env.HOME, "fifo-settings"); // created by the setup
+    // No mkfifo (Windows): nothing was planted, so there is no fixture to assert on.
+    if (!existsSync(fifo)) return { failures: [], skipped: "mkfifo unavailable" };
     const before = lstatSync(fifo);
     const linkBefore = lstatSync(join(agentDir, "pi-plan-mode.json"));
     const started = Date.now();
@@ -434,7 +436,9 @@ const setups = {
   planMode: () => {},
   planModeLegacy: (agentDir) => writeJson(join(agentDir, "plan-mode.json"), LEGACY_PLAN_MODE),
   // The Plan settings entry is a symlink to an inert FIFO; nothing may open it.
+  // mkfifo is POSIX-only: without it the scenario reports skipped, not failed.
   planModeNonRegular: (agentDir, _cwd, home) => {
+    if (spawnSync("mkfifo", ["--version"]).error) return;
     const fifo = join(home, "fifo-settings");
     execFileSync("mkfifo", [fifo]);
     symlinkSync(fifo, join(agentDir, "pi-plan-mode.json"));
