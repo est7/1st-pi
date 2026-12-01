@@ -1,6 +1,6 @@
 {
   "name": "1st-pi",
-  "version": "0.3.5",
+  "version": "0.4.0",
   "description": "est7's Pi coding agent preset — skills, extensions, prompts, and themes.",
   "license": "MIT",
   "author": "est7",
@@ -45,9 +45,9 @@
     "pi-btw": "^0.8.0",
     "pi-cache-optimizer": "^2.10.9",
     "pi-context-view": "^0.9.0",
-    "pi-everforest-tui": "^0.2.1",
+    "pi-everforest-tui": "^0.2.2",
     "pi-readseek": "^0.13.16",
-    "pi-tidy": "^0.12.1",
+    "pi-tidy": "^0.13.0",
     "pi-web-access": "^0.48.0"
   },
   "scripts": {
