@@ -132,16 +132,15 @@ Preset 默认开启以下 TUI 增强，session 中持久化的个人选择优先
 | 包 | 功能 |
 |---|---|
 | [pi-web-access](https://www.npmjs.com/package/pi-web-access) | Web 搜索、URL/GitHub/YouTube 访问、来源检查与可配置 provider routing |
-| [pi-init](https://www.npmjs.com/package/pi-init) | 生成或更新 `AGENTS.md` 的 init skill |
 | [pi-everforest-tui](https://www.npmjs.com/package/pi-everforest-tui) | Everforest light/dark themes 与可选 TUI 增强 |
-| [pi-session-name](https://www.npmjs.com/package/pi-session-name) | 自动生成会话标题并同步终端标题 |
-| [@pi-kaush/pi-tool-call-markers](https://www.npmjs.com/package/@pi-kaush/pi-tool-call-markers) | 紧凑工具调用标记、连续调用分组，以及仅用于显示的相邻 thinking block 合并 |
+| [pi-autoname](https://www.npmjs.com/package/pi-autoname) | 用模型为会话命名（首轮生成、任务收尾时修正、话题偏移时更新），`/autoname` 手动重命名，终端标题显示运行中动画 |
+| [pi-tidy](https://www.npmjs.com/package/pi-tidy) | 工具调用折叠：一次 run 折叠为一行摘要，连续调用分组，edit/write diff、失败与后台任务保持可见；`/tidy settings` 调整 |
 | [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) | 多问题、选项预览和自由输入的结构化提问 UI |
 | [@narumitw/pi-goal](https://www.npmjs.com/package/@narumitw/pi-goal) | Session-scoped `/goal` 持续执行与完成/阻塞门禁 |
 | [@ff-labs/pi-fff](https://www.npmjs.com/package/@ff-labs/pi-fff) | 本地 Rust 模糊文件/内容搜索与 `@` 自动补全；`find`/`grep` 支持 workspace-relative 约束和 workspace 外的绝对路径 |
 | [pi-readseek](https://www.npmjs.com/package/pi-readseek) | Parser-backed code map/search、PDF index/view、definition/reference、syntax check、hashline edit 与 workspace rename；caption/OCR/object detection 只在显式调用对应工具时使用本地已安装模型，不会自动下载；其 edit 可进行带警告的 fuzzy anchor relocation，不等同于严格 stale rejection |
 | [pi-btw](https://www.npmjs.com/package/pi-btw) | 不污染主上下文的并行 `/btw` 旁路对话 |
-| [@mrclrchtr/supi-context](https://www.npmjs.com/package/@mrclrchtr/supi-context) | `/supi-context` 上下文组成与 token 占用报告 |
+| [pi-context-view](https://www.npmjs.com/package/pi-context-view) | `/context` 上下文占用地图，`/context injections` 查看 system prompt、tool 定义与其他 extension 注入的内容 |
 | [@tintinweb/pi-subagents](https://www.npmjs.com/package/@tintinweb/pi-subagents) | Claude Code 风格 sub-agents |
 | [@tintinweb/pi-tasks](https://www.npmjs.com/package/@tintinweb/pi-tasks) | Task tracking 与协作 |
 | [@quintinshaw/pi-dynamic-workflows](https://www.npmjs.com/package/@quintinshaw/pi-dynamic-workflows) | 动态 workflows；3.x 的关键词只授权模型选择 workflow、不再强制触发；preset 默认关闭该关键词入口，仍可通过 `/workflows`、已保存 workflow slash command 或显式 `/workflows-trigger on` 启用 |
@@ -150,7 +149,7 @@ Preset 默认开启以下 TUI 增强，session 中持久化的个人选择优先
 
 当前 dependency extension 版本以 `package.json` 与 lockfile 为准；维护时使用 npm `latest` 稳定标签，并运行 `npm run check:outdated` 确认没有落后版本。该检查会指出 `package.json` 范围挡住最新版的依赖（例如 `^0.20.0` 不包含 0.21.0，`npm install` 不会提示），以及 lockfile 落后于范围的依赖。
 
-Themes 以及 `pi-init` skill 是发布所需的静态资源，会从锁定依赖同步到本包。`pi-web-access` 从 0.14.0 起不再提供 `librarian` skill，preset 同步移除该过期副本，保留 extension 自身的搜索、抓取与 source-check surface。更新 dependencies 后运行：
+Themes 是发布所需的静态资源，会从锁定依赖 `pi-everforest-tui` 同步到本包。`init` skill（生成或更新 `AGENTS.md`）原先同步自 `pi-init`，现在是本仓库自己维护的 skill，不再依赖该包。`pi-web-access` 从 0.14.0 起不再提供 `librarian` skill，preset 同步移除该过期副本，保留 extension 自身的搜索、抓取与 source-check surface。更新 dependencies 后运行：
 
 ```bash
 npm run sync:resources
@@ -164,14 +163,25 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - `pi-everforest-tui`：全局主题、editor chrome、working/status/footer、Command Center 与 Theme Lab
 - `@ff-labs/pi-fff`：`find`、`grep` 与 `@` autocomplete（`override` mode）
 - `pi-readseek`：`read`、`edit`、`write` 及 `readSeek_*`；preset 移除 `readSeek_grep` 的“优先于 `grep`”提示，默认内容搜索仍由 FFF `grep` 负责
-- `@pi-kaush/pi-tool-call-markers`：负责折叠工具调用、分组、提问结果、thinking labels 与用户 `!` bash 的显示；不注册工具，不改变工具执行或存储的消息。`Ctrl+O` 恢复各工具原有的展开渲染，`/toggle-info` 在当前 session 隐藏或恢复工具调用与 thinking。该包使用受保护的 Pi 内部 prototype adapters，升级 Pi 后需复验；不支持的内部结构回退到原生显示。无原生 binary、网络请求或持久配置写入，license 为 MIT
+- `pi-tidy`：负责 transcript 内工具调用、消息框、用户 `!` bash 与 thinking 的折叠和边框显示；不注册工具，`bash`/`write`/`read` 的显示通过 `registerToolRenderer` 叠加在实际 owner 之上，不改变执行或存储的消息。它不碰 editor、footer、status、working indicator 或主题，这些仍归 `pi-everforest-tui`。该包 patch Pi 内部组件的 prototype，升级 Pi 后需复验；结构不符时回退到 Pi 原生显示并在 session 开始时提示。只有 `/tidy settings` 会写入 `settings.json` 的 `tidy` 对象。license 为 MIT
+- `pi-autoname`：唯一的终端标题 owner（`setTitle`）。首次加载时在 `~/.pi/agent/pi-autoname.json` 生成默认配置；命名默认使用当前 session 的模型，会产生少量额外模型请求，可在该文件中设置 `"enabled": false` 关闭 AI 命名，或 `"titleSpinner": false` 关闭标题动画
+- `pi-context-view`：`/context`。view 打开时若还没有任何请求，会发起一次被拦截、不到达 provider 的 silent probe 来捕获请求快照；只有 `/context config` 会写 `~/.pi/agent/extensions/pi-context-view.json`
 - Pi built-ins：`bash`、`ls` 的执行及工具展开时的原生渲染
 - Pi 内置 MCP：负责 MCP servers、`/mcp` 与 `pi mcp add/list`，读取 `~/.pi/agent/mcp.json` 与 `.pi/mcp.json`。preset 不再捆绑 `pi-mcp-adapter`；原先放在 `.mcp.json` 或 `~/.config/mcp/mcp.json` 的 servers 需要移入上述文件。曾加载 0.3.0 的用户，`settings.json` 的 `extensions` 中可能残留 adapter 写入的 `-builtin:mcp`，需在 `pi config` → Built-in 重新开启 MCP
 - Tasks、Subagents、Workflows、Goal、BTW、Context 与 Memory：继续使用各 package 自己的领域 UI；`workflow` tool 只由 `@quintinshaw/pi-dynamic-workflows` 提供
 
 `pi-tool-display` 已移除，因为它会注册同名的 `read/edit/write/find/grep` overrides，与 Readseek/FFF 形成双重 owner。
 
-Tool Call Markers 默认分组相邻调用并折叠工具详情；可用 `PI_TOOL_CALL_MARKERS_COLLAPSE_PARALLEL=0` 关闭同一消息内的调用分组，或用 `PI_ALWAYS_EXPANDED_TOOL_CALL_MARKERS=edit,write` 保持指定工具展开。preset 保留这些环境变量选择。移除 preset 后无额外配置需要清理；若曾单独安装该包，请在 `pi config` 中禁用单独入口，避免重复加载。
+从旧版 preset 升级时的替换：
+
+| 旧包 | 替换为 | 用户可见变化 |
+|---|---|---|
+| `@pi-kaush/pi-tool-call-markers` | `pi-tidy` | `/toggle-info` 与 `PI_TOOL_CALL_MARKERS_*` 环境变量不再生效；改用 `/tidy settings`，或在 `settings.json` 设置 `{ "tidy": { "collapseTurns": "off" } }` 关闭整轮折叠，`{ "tidy": { "enabled": false } }` 完全关闭 |
+| `@mrclrchtr/supi-context` | `pi-context-view` | `/supi-context` 改为 `/context`；不再有 `context_report` 工具 |
+| `pi-session-name` | `pi-autoname` | 标题由模型生成并会随任务更新；`/autoname` 手动重命名 |
+| `pi-init` | 本仓库 `skills/init` | 无变化，`/skill:init` 照常可用 |
+
+若曾单独安装上述旧包，请在 `pi config` 中禁用或 `pi remove`，避免与 preset 重复加载。移除 preset 后可删除 `~/.pi/agent/pi-autoname.json`、`~/.pi/agent/extensions/pi-context-view.json` 与 `settings.json` 中的 `tidy` 对象（如存在）。
 
 ### Preset 默认值
 
@@ -207,6 +217,7 @@ Tool Call Markers 默认分组相邻调用并折叠工具详情；可用 `PI_TOO
 - `pi-tasks` 与 `pi-subagents` 的 RPC 协议版本匹配
 - readseek 在临时文件上执行 read → anchored edit → write，以及 macOS dylib 检测与 `otool -L` 一致
 - 升级后 readseek 二进制缺 dylib、且已持久化 `overrideTools` 时，readseek 不注册任何工具，built-in `read` 仍可用，设置文件不被改写
+- TUI 模式下 footer、editor chrome、working indicator 只由 `pi-everforest-tui` 设置，header 只由 `custom-header.ts` 设置，终端标题只由 `pi-autoname` 设置
 - 工具、命令集合及每个工具的 owner（`owners`）与 `scripts/smoke-surface.json` 快照一致，该快照是 tool ownership 的权威记录；有意变更时用 `npm run smoke -- --update` 更新快照，并在 diff 中审阅
 
 ## 发布

@@ -30,7 +30,7 @@ const importTs = async (relativePath) => {
   return createJiti(import.meta.url).import(join(root, relativePath));
 };
 
-async function openSession(cwd) {
+async function openSession(cwd, bindings = {}) {
   const sdk = await import(pathToFileURL(join(root, "node_modules/@earendil-works/pi-coding-agent/dist/index.js")).href);
   const agentDir = sdk.getAgentDir();
   const eventBus = sdk.createEventBus();
@@ -42,8 +42,57 @@ async function openSession(cwd) {
   const { session } = await sdk.createAgentSession({
     cwd, agentDir, settingsManager, resourceLoader, sessionManager: sdk.SessionManager.inMemory(),
   });
-  await session.bindExtensions({});
+  await session.bindExtensions(bindings);
   return { session, eventBus, agentDir, extensions: resourceLoader.getExtensions() };
+}
+
+// Exclusive TUI surfaces and the one extension allowed to set each. Several
+// extensions may call setStatus/setWidget with their own keys, so those are not listed.
+const TUI_OWNERS = {
+  setFooter: "pi-everforest-tui",
+  setEditorComponent: "pi-everforest-tui",
+  setWorkingIndicator: "pi-everforest-tui",
+  setHeader: "extensions/custom-header.ts",
+  setTitle: "pi-autoname",
+};
+
+/** The package (or preset file) of the first extension frame on the current stack. */
+function callerOwner(stack) {
+  for (const line of stack.split("\n").slice(2)) {
+    const pkg = line.match(/node_modules\/((?:@[^/]+\/)?[^/]+)\//)?.[1];
+    if (pkg && !pkg.startsWith("@earendil-works/")) return pkg;
+    const local = line.includes(root) ? line.match(/(extensions\/[^:)]+)/)?.[1] : undefined;
+    if (local) return local;
+  }
+  return "unknown";
+}
+
+/** A TUI-mode UI context that records which extension calls each UI setter. */
+async function recordingTuiContext() {
+  const themeModule = join(root, "node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js");
+  const { initTheme, theme } = await import(pathToFileURL(themeModule).href);
+  initTheme("dark");
+  const calls = new Map();
+  const record = (name) => () => {
+    const owners = calls.get(name) ?? new Set();
+    owners.add(callerOwner(new Error().stack));
+    calls.set(name, owners);
+  };
+  let editorFactory;
+  const ui = {
+    select: async () => undefined, confirm: async () => false, input: async () => undefined, notify: () => {},
+    onTerminalInput: () => () => {}, setStatus: () => {}, setWorkingMessage: () => {}, setWorkingVisible: () => {},
+    setHiddenThinkingLabel: () => {}, setWidget: () => {}, custom: async () => undefined, pasteToEditor: () => {},
+    setEditorText: () => {}, getEditorText: () => "", editor: async () => undefined, addAutocompleteProvider: () => {},
+    getAllThemes: () => [], getTheme: () => undefined, setTheme: () => ({ success: false }),
+    getToolsExpanded: () => false, setToolsExpanded: () => {},
+    get theme() { return theme; },
+    getEditorComponent: () => editorFactory,
+    ...Object.fromEntries(Object.keys(TUI_OWNERS).map((name) => [name, record(name)])),
+  };
+  const recordEditor = ui.setEditorComponent;
+  ui.setEditorComponent = (factory) => { editorFactory = factory; recordEditor(); };
+  return { ui, calls };
 }
 
 const text = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
@@ -150,6 +199,23 @@ const scenarios = {
     return { failures };
   },
 
+  // In TUI mode, each exclusive surface (footer, editor chrome, working indicator,
+  // header, terminal title) is set by exactly its listed owner and by nobody else.
+  async tui({ cwd }) {
+    const failures = [];
+    const { ui, calls } = await recordingTuiContext();
+    const errors = [];
+    await openSession(cwd, { uiContext: ui, mode: "tui", onError: (e) => errors.push(`${e.extensionPath} ${e.event}: ${e.error}`) });
+    // Everforest installs its editor chrome on the next tick.
+    await new Promise((done) => setTimeout(done, 50));
+    if (errors.length > 0) failures.push(`TUI extension errors: ${errors.join("; ")}`);
+    for (const [surface, owner] of Object.entries(TUI_OWNERS)) {
+      const actual = [...(calls.get(surface) ?? [])];
+      if (JSON.stringify(actual) !== JSON.stringify([owner])) failures.push(`${surface} set by ${JSON.stringify(actual)}, expected only ${owner}`);
+    }
+    return { failures };
+  },
+
   async dylibs() {
     const failures = [];
     if (process.platform !== "darwin") return { failures, skipped: "not macOS" };
@@ -230,6 +296,7 @@ const setups = {
     }
   },
   readseek: () => {},
+  tui: () => {},
   dylibs: () => {},
   // A copy of the real binary whose first Homebrew dylib points at a missing file,
   // plus the overrideTools array an earlier healthy preset already persisted.

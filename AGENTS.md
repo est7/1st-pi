@@ -101,4 +101,4 @@ When changing extension dependencies or inventory, follow `skills/add-extension-
 - Tool ownership is recorded in `scripts/smoke-surface.json` (`owners`); smoke enforces it. Summary: FFF owns `find`/`grep`/`@` autocomplete, Readseek owns `read`/`edit`/`write`, Pi built-ins keep `bash`/`ls` and native rendering.
 - Tasks, Subagents, Workflows, Goal, BTW, Context, and Memory retain their package-owned domain surfaces.
 - Persisted defaults (FFF `override` mode, readseek `overrideTools`, subagents `workflowsEnabled: false`, workflow keyword trigger off) live in `extensions/packages/preset-defaults.ts`. They are written into each package's own config only while unset; explicit user choices must be preserved. Readseek's default is skipped while its native dylibs are missing.
-- Themes and the `pi-init` skill are synchronized publishable resources; normal npm dependencies are not bundled into the preset tarball.
+- Themes are synchronized publishable resources from `pi-everforest-tui`; `skills/init` is a first-party skill (formerly synced from `pi-init`). Normal npm dependencies are not bundled into the preset tarball.
