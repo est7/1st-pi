@@ -1,1 +1,1 @@
-export { default } from "@narumitw/pi-goal/src/goal.ts";
+export { default } from "@narumitw/pi-goal/dist/index.ts";

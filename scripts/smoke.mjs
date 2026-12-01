@@ -9,7 +9,8 @@
 import { spawnSync, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = resolve(import.meta.dirname, "..");
@@ -21,8 +22,11 @@ const writeJson = (path, value) => {
 };
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
 // Load preset TypeScript modules through Pi's own jiti, exactly as Pi loads extensions.
+// Resolve it from Pi's package so nested and hoisted npm layouts both work.
 const importTs = async (relativePath) => {
-  const { createJiti } = await import(pathToFileURL(join(root, "node_modules/@earendil-works/pi-coding-agent/node_modules/jiti/lib/jiti.mjs")).href);
+  const requireFromPi = createRequire(join(root, "node_modules/@earendil-works/pi-coding-agent/package.json"));
+  const jitiDir = dirname(requireFromPi.resolve("jiti/package.json"));
+  const { createJiti } = await import(pathToFileURL(join(jitiDir, "lib/jiti.mjs")).href);
   return createJiti(import.meta.url).import(join(root, relativePath));
 };
 

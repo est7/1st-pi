@@ -1,1 +1,1 @@
-export { default } from "pi-web-access/index.ts";
+export { default } from "pi-web-access/dist/index.js";
