@@ -231,6 +231,56 @@ const scenarios = {
     return { failures };
   },
 
+  // With Pi's own read/grep/find gone (readseek and FFF own those names), Plan mode's
+  // automatic policy would admit no inspection tool. The preset's persisted
+  // defaultPlanTools must restore them, while edits and destructive bash stay blocked.
+  async planMode({ cwd }) {
+    const failures = [];
+    const { ui } = await recordingTuiContext();
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+    writeFileSync(join(cwd, "sample.ts"), "export const greet = 1;\n");
+    await session.prompt("/plan start");
+    const call = (toolName, input) => session.extensionRunner.emitToolCall({ type: "tool_call", toolName, toolCallId: `smoke-${toolName}`, input });
+    for (const [toolName, input] of [["read", { path: join(cwd, "sample.ts") }], ["readSeek_tree", { path: cwd }], ["grep", { pattern: "greet" }], ["bash", { command: "cat sample.ts" }]]) {
+      const result = await call(toolName, input);
+      if (result?.block) failures.push(`Plan mode blocked ${toolName}: ${result.reason}`);
+    }
+    for (const [toolName, input, expected] of [["edit", { path: "sample.ts" }], ["bash", { command: "rm -rf sample.ts" }]]) {
+      const result = await call(toolName, input);
+      if (!result?.block) failures.push(`Plan mode allowed ${toolName} ${JSON.stringify(input)}; expected ${expected}`);
+    }
+    return { failures };
+  },
+
+  // cc-safety-net vetoes destructive shell commands before they run and lets ordinary ones through.
+  async safetyNet({ cwd }) {
+    const failures = [];
+    const { session } = await openSession(cwd);
+    const bash = (command) => session.extensionRunner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: `smoke-${command}`, input: { command } });
+    for (const command of ["git reset --hard HEAD~1", "rm -rf ~", "bash -c 'git push --force origin main'"]) {
+      const result = await bash(command);
+      if (!result?.block) failures.push(`cc-safety-net allowed destructive command: ${command}`);
+    }
+    for (const command of ["git status --short", "ls -la", "rm -rf ./build"]) {
+      const result = await bash(command);
+      if (result?.block) failures.push(`cc-safety-net blocked benign command ${command}: ${result.reason}`);
+    }
+    return { failures };
+  },
+
+  // pi-cache-optimizer edits models.json only through its confirmed `/cache-optimizer fix`;
+  // a TUI startup must leave the file byte-for-byte untouched.
+  async cacheOptimizer({ cwd }) {
+    const failures = [];
+    const modelsPath = join(process.env.PI_CODING_AGENT_DIR, "models.json");
+    const before = readFileSync(modelsPath, "utf8");
+    const { ui } = await recordingTuiContext();
+    await openSession(cwd, { uiContext: ui, mode: "tui" });
+    await new Promise((done) => setTimeout(done, 200));
+    if (readFileSync(modelsPath, "utf8") !== before) failures.push("models.json was rewritten on startup");
+    return { failures };
+  },
+
   async dylibs() {
     const failures = [];
     if (process.platform !== "darwin") return { failures, skipped: "not macOS" };
@@ -290,6 +340,7 @@ const EXPLICIT = {
   "workflows.keywordTriggerEnabled": true,
   "fff.mode": "tools-only",
   "readseek.overrideTools": [],
+  "plan-mode.defaultPlanTools": ["readSeek_tree", "bash"],
 };
 const MALFORMED = "{ not json\n";
 
@@ -301,6 +352,7 @@ const setups = {
     writeJson(join(agentDir, "subagents.json"), { workflowsEnabled: EXPLICIT["subagents.workflowsEnabled"], keep: "me" });
     writeJson(join(agentDir, "workflows/settings.json"), { keywordTriggerEnabled: EXPLICIT["workflows.keywordTriggerEnabled"] });
     writeJson(join(cwd, ".pi/settings.json"), { readseek: { overrideTools: EXPLICIT["readseek.overrideTools"] } });
+    writeJson(join(cwd, ".pi/pi-plan-mode.json"), { defaultPlanTools: EXPLICIT["plan-mode.defaultPlanTools"] });
     return { PI_FFF_MODE: EXPLICIT["fff.mode"] };
   },
   project: (_agentDir, cwd) => writeJson(join(cwd, ".pi/subagents.json"), { workflowsEnabled: true }),
@@ -312,6 +364,13 @@ const setups = {
   },
   readseek: () => {},
   tui: () => {},
+  planMode: () => {},
+  safetyNet: () => {},
+  // A custom OpenAI-compatible proxy model without cache compat flags: the shape
+  // cache-optimizer offers to "fix", so an automatic write would show here.
+  cacheOptimizer: (agentDir) => writeJson(join(agentDir, "models.json"), {
+    providers: { proxy: { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "x", models: [{ id: "smoke-model" }] } },
+  }),
   dylibs: () => {},
   // A copy of the real binary whose first Homebrew dylib points at a missing file,
   // plus the overrideTools array an earlier healthy preset already persisted.

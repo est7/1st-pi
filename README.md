@@ -137,10 +137,14 @@ Preset 默认开启以下 TUI 增强，session 中持久化的个人选择优先
 | [pi-tidy](https://www.npmjs.com/package/pi-tidy) | 工具调用折叠：一次 run 折叠为一行摘要，连续调用分组；展开的 run 中 edit/write diff、失败与后台任务保持可见（默认 run 结束后整轮折叠，用 `/tidy turn` 或 `Ctrl+O` 展开）；`/tidy settings` 调整 |
 | [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) | 多问题、选项预览和自由输入的结构化提问 UI |
 | [@narumitw/pi-goal](https://www.npmjs.com/package/@narumitw/pi-goal) | Session-scoped `/goal` 持续执行与完成/阻塞门禁 |
+| [@narumitw/pi-plan-mode](https://www.npmjs.com/package/@narumitw/pi-plan-mode) | Codex 风格 `/plan`：只读探索、结构化提问（`plan_mode_question`）并用 `plan_mode_complete` 提交可执行计划，之后 `/plan implement` |
+| [cc-safety-net](https://www.npmjs.com/package/cc-safety-net) | 在工具调用执行前拦截破坏性命令（`git reset --hard`、`git push --force`、危险 `rm -rf`、`curl … \| bash`）与 SSH key、`.env` 等 secret 访问；`/cc-safety-net` 解释拦截原因与规则 |
 | [@ff-labs/pi-fff](https://www.npmjs.com/package/@ff-labs/pi-fff) | 本地 Rust 模糊文件/内容搜索与 `@` 自动补全；`find`/`grep` 支持 workspace-relative 约束和 workspace 外的绝对路径 |
 | [pi-readseek](https://www.npmjs.com/package/pi-readseek) | Parser-backed code map/search、PDF index/view、definition/reference、syntax check、hashline edit 与 workspace rename；caption/OCR/object detection 只在显式调用对应工具时使用本地已安装模型，不会自动下载；其 edit 可进行带警告的 fuzzy anchor relocation，不等同于严格 stale rejection |
 | [pi-btw](https://www.npmjs.com/package/pi-btw) | 不污染主上下文的并行 `/btw` 旁路对话 |
+| [pi-cache-optimizer](https://www.npmjs.com/package/pi-cache-optimizer) | Provider prompt cache 优化（OpenAI-compatible proxy 的 `prompt_cache_key` 兜底、Anthropic TTL 修复等）与 footer 中的 cache 命中统计；`/cache-optimizer doctor` 诊断 |
 | [pi-context-view](https://www.npmjs.com/package/pi-context-view) | `/context` 上下文占用地图，`/context injections` 查看 system prompt、tool 定义与其他 extension 注入的内容 |
+| [@tmustier/pi-session-recap](https://www.npmjs.com/package/@tmustier/pi-session-recap) | 离开终端一段时间或重新打开 session 时，在 editor 上方显示“你离开时发生了什么”的简短 recap；`/recap` 手动生成 |
 | [@tintinweb/pi-subagents](https://www.npmjs.com/package/@tintinweb/pi-subagents) | Claude Code 风格 sub-agents |
 | [@tintinweb/pi-tasks](https://www.npmjs.com/package/@tintinweb/pi-tasks) | Task tracking 与协作 |
 | [@quintinshaw/pi-dynamic-workflows](https://www.npmjs.com/package/@quintinshaw/pi-dynamic-workflows) | 动态 workflows；3.x 的关键词只授权模型选择 workflow、不再强制触发；preset 默认关闭该关键词入口，仍可通过 `/workflows`、已保存 workflow slash command 或显式 `/workflows-trigger on` 启用 |
@@ -168,6 +172,10 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - `pi-tidy`：负责 transcript 内工具调用、消息框、用户 `!` bash 与 thinking 的折叠和边框显示；不注册工具，`bash`/`write`/`read` 的显示通过 `registerToolRenderer` 叠加在实际 owner 之上，不改变执行或存储的消息。它不碰 editor、footer、status、working indicator 或主题，这些仍归 `pi-everforest-tui`。该包 patch Pi 内部组件的 prototype，升级 Pi 后需复验；结构不符时回退到 Pi 原生显示并在 session 开始时提示。只有 `/tidy settings` 会写入 `settings.json` 的 `tidy` 对象。license 为 MIT
 - `pi-autoname`：唯一的终端标题 owner（`setTitle`）。首次加载时在 `~/.pi/agent/pi-autoname.json` 生成默认配置；命名默认使用当前 session 的模型，会产生少量额外模型请求，可在该文件中设置 `"enabled": false` 关闭 AI 命名，或 `"titleSpinner": false` 关闭标题动画
 - `pi-context-view`：`/context`。view 打开时若还没有任何请求，会发起一次被拦截、不到达 provider 的 silent probe 来捕获请求快照。配置文件为 `<Pi agent 目录>/extensions/pi-context-view.json`（通常是 `~/.pi/agent/extensions/`）：`/context config` 写入带默认值的文件；在 `/context` 里切换图标样式后按 Escape 也会持久化 `iconStyle`
+- `@narumitw/pi-plan-mode`：唯一的 plan 工作流 owner，注册 `/plan` 与 `plan_mode_question`、`plan_mode_complete` 两个工具，与 `ask_user_question` 不重名、也不接管它；Plan 激活时在 `tool_call` 阶段拦截编辑类工具和非只读 bash。它的默认工具策略只认 Pi 原生的 `read`/`grep`/`find`，而本 preset 中这些名字归 readseek 与 FFF，所以 preset 写入 `defaultPlanTools` 默认值（见下方“Preset 默认值”）。因为 `read`/`write`/`edit` 不是 Pi 原生工具，Plan 不会启用它的 managed draft，全程只读。设置文件为 `<Pi agent 目录>/pi-plan-mode.json`，`/plan settings` 会写入该文件
+- `cc-safety-net`：在 `bash` 等工具执行前通过 `tool_call` 否决破坏性命令和 secret 访问，不注册工具。它不是 sandbox，不隔离进程、文件系统或网络。被拦截的调用会追加一行审计日志到 `~/.cc-safety-net/logs`（可用 `CC_SAFETY_NET_AUDIT_HOME` 改位置）；策略与 rulebook 在 `~/.cc-safety-net/` 与项目 `.safety-net.json`，可用 `npx cc-safety-net gui` 调整 Standard/Strict/Paranoid。它的 OpenCode peer（`@opencode/plugin`、`@opencode-ai/plugin`）是可选的，Pi 下无需安装
+- `pi-cache-optimizer`：只用自己的 `pi-cache-stats` status key 在 Everforest footer 中显示 cache 统计，不设置 footer、editor 或 title。统计 shard 与 `pi-cache-optimizer-config.json` 写在 Pi agent 目录；正常运行不修改 `models.json`，只有交互确认后的 `/cache-optimizer fix` 与 `/cache-optimizer rollback` 会改（自动带时间戳备份）。它会在进程内把 `PI_CACHE_RETENTION` 设为 `long`，并对不支持长缓存的 provider 去掉该参数；`/cache-optimizer disable` 关闭当前进程的运行时优化
+- `@tmustier/pi-session-recap`：不注册工具，只用自己的 widget/status key。会开启终端 focus reporting（DECSET `?1004`），并用当前 provider 的认证调用较便宜的模型（Anthropic 用 Haiku，GPT 用 Luna，否则用当前模型）生成 recap，因此离开终端时会产生少量模型请求。recap 以 `session-recap` custom entry 存入 session，不发送给主模型。可用 `--recap-disable`、`--recap-disable-focus`、`--recap-away-seconds`、`--recap-model` 调整
 - Pi built-ins：`bash`、`ls` 的执行及工具展开时的原生渲染
 - Pi 内置 MCP：负责 MCP servers、`/mcp` 与 `pi mcp add/list`，读取 `~/.pi/agent/mcp.json` 与 `.pi/mcp.json`。preset 不再捆绑 `pi-mcp-adapter`；原先放在 `.mcp.json` 或 `~/.config/mcp/mcp.json` 的 servers 需要移入上述文件。曾加载 0.3.0 的用户，`settings.json` 的 `extensions` 中可能残留 adapter 写入的 `-builtin:mcp`，需在 `pi config` → Built-in 重新开启 MCP
 - Tasks、Subagents、Workflows、Goal、BTW、Context 与 Memory：继续使用各 package 自己的领域 UI；`workflow` tool 只由 `@quintinshaw/pi-dynamic-workflows` 提供
@@ -195,10 +203,12 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 | readseek `overrideTools` | `["read","edit","write"]` | `~/.pi/agent/settings.json` 的 `readseek` | 全局或项目 `.pi/settings.json` 中任意 `readseek.overrideTools` 数组（含 `[]`） |
 | pi-subagents `workflowsEnabled` | `false` | `~/.pi/agent/subagents.json` | 全局或项目 `subagents.json` 中的 `true`/`false` |
 | Workflow `keywordTriggerEnabled` | `false` | workflow 全局 `settings.json` | 全局或项目 workflow 设置中的 `true`/`false` |
+| pi-plan-mode `defaultPlanTools` | `read`、`readSeek_tree`/`_grep`/`_def`/`_refs`/`_search`、`grep`、`find`、`ls`、`bash` | `<Pi agent 目录>/pi-plan-mode.json` | 全局或项目 `.pi/pi-plan-mode.json` 中任意 `defaultPlanTools` 数组 |
 
 - readseek：仅当原生二进制的 dylib 齐全时才写入默认值并注册 readseek；否则即使已有 `overrideTools` 设置也不接管，`read/edit/write` 保持 Pi built-ins，并提示 `brew install`，设置文件原样保留。要保留 built-ins，设置 `"readseek": { "overrideTools": [] }`；`grep` 不应加入该数组，它由 FFF 接管
 - pi-subagents：关闭其 `SubagentWorkflow`，避免每次启动出现 workflow 冲突 warning（见 [tintinweb/pi-subagents#283](https://github.com/tintinweb/pi-subagents/issues/283)）；设为 `true` 可强制两套 workflow 并存，不推荐
 - Workflow 关键词触发关闭不影响 `/workflows` 及已保存 workflow 的 slash commands
+- pi-plan-mode：没有这个默认值时，Plan 只允许 Pi 原生 `read`/`grep`/`find`，而它们已被 readseek/FFF 取代，`/plan` 会拒绝所有检查工具。`bash` 仍只放行 Plan 审核过的只读命令；编辑类工具始终被拦截。会话内用 `/plan tools` 选择的工具优先于该默认值
 - 修改上述配置后运行 `/reload`
 
 ## Preset maintenance skill
@@ -220,6 +230,9 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - readseek 在临时文件上执行 read → anchored edit → write，以及 macOS dylib 检测与 `otool -L` 一致
 - 升级后 readseek 二进制缺 dylib、且已持久化 `overrideTools` 时，readseek 不注册任何工具，built-in `read` 仍可用，设置文件不被改写
 - TUI 模式下 footer、editor chrome、working indicator 只由 `pi-everforest-tui` 设置，header 只由 `custom-header.ts` 设置，终端标题只由 `pi-autoname` 设置
+- `/plan start` 后 `read`、`readSeek_tree`、`grep`、只读 `bash` 被放行，`edit` 与 `rm -rf` 被拦截
+- cc-safety-net 拦截 `git reset --hard`、`rm -rf ~`、`bash -c 'git push --force …'`，放行 `git status`、`ls`、`rm -rf ./build`
+- 带自定义 proxy model 的 `models.json` 在 TUI 启动（cache-optimizer 加载）后逐字节不变
 - 工具、命令集合及每个工具的 owner（`owners`）与 `scripts/smoke-surface.json` 快照一致，该快照是 tool ownership 的权威记录；有意变更时用 `npm run smoke -- --update` 更新快照，并在 diff 中审阅
 
 ## 发布

@@ -116,12 +116,41 @@ export const readseekOverrideToolsDefault: PersistedPresetDefault<string[]> = {
     }),
 };
 
+/** The tools Plan mode may run while it is active. */
+const PLAN_MODE_TOOLS = ["read", "readSeek_tree", "readSeek_grep", "readSeek_def", "readSeek_refs", "readSeek_search", "grep", "find", "ls", "bash"];
+
+/**
+ * pi-plan-mode's automatic tool policy allows only Pi's own `read`/`grep`/`find`,
+ * which 1st-pi no longer has: readseek and FFF own those names. Left unset, the
+ * first `/plan` would admit no inspection tool at all, so the preset persists the
+ * readseek/FFF equivalents as the default Plan tool selection.
+ *
+ * An explicit `defaultPlanTools` array, in the global or the project's own
+ * pi-plan-mode.json, is the user's choice. Readseek's `read` is read-only and
+ * included; `write` and `edit` stay out, so Plan stays read-only. Its managed
+ * draft needs Pi's native read/write/edit, which readseek replaces anyway.
+ */
+export const planModeToolsDefault: PersistedPresetDefault<string[]> = {
+  id: "plan-mode.defaultPlanTools",
+  value: PLAN_MODE_TOOLS,
+  read: (cwd) =>
+    planModeToolNames(readJsonObject(join(cwd, ".pi", "pi-plan-mode.json"))) ??
+    planModeToolNames(readJsonObject(join(getAgentDir(), "pi-plan-mode.json"))),
+  write: (value) => mergeJsonObject(join(getAgentDir(), "pi-plan-mode.json"), (current) => ({ ...current, defaultPlanTools: value })),
+};
+
+function planModeToolNames(file: JsonObject | undefined): string[] | undefined {
+  const tools = file?.defaultPlanTools;
+  return Array.isArray(tools) ? (tools as string[]) : undefined;
+}
+
 /** Every persisted preset default; smoke derives its fresh and preserve cases from this list. */
 export const PERSISTED_PRESET_DEFAULTS: readonly PersistedPresetDefault[] = [
   subagentsWorkflowsDisabled,
   workflowKeywordTriggerDisabled,
   fffOverrideMode,
   readseekOverrideToolsDefault,
+  planModeToolsDefault,
 ];
 
 /** Applies `preset` unless the user already chose. Read and write failures are non-fatal. */
