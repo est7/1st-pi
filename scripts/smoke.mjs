@@ -99,6 +99,14 @@ async function recordingTuiContext() {
   return { ui, calls };
 }
 
+/** Starts `/plan` in a TUI session and returns a tool_call probe that reports Plan's verdict. */
+async function startPlan(cwd) {
+  const { ui } = await recordingTuiContext();
+  const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+  await session.prompt("/plan start");
+  return (toolName, input) => session.extensionRunner.emitToolCall({ type: "tool_call", toolName, toolCallId: `smoke-${toolName}-${JSON.stringify(input)}`, input });
+}
+
 const text = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
 /** Scenario bodies run inside the child process and return a list of failures. */
@@ -162,6 +170,21 @@ const scenarios = {
     for (const name of ["grep", "read"]) {
       if (owner(name) !== `builtin:${name}`) failures.push(`explicit choice ignored: ${name} owned by ${owner(name)}`);
     }
+    const planned = await (await startPlan(cwd))("ls", { path: cwd });
+    if (!planned?.block) failures.push("explicit defaultPlanTools [] ignored: Plan allowed ls");
+    return { failures };
+  },
+
+  // A legacy <agentDir>/plan-mode.json is pi-plan-mode's settings while the canonical
+  // file is missing: the preset must not create a canonical file that shadows it.
+  async planModeLegacy({ cwd }) {
+    const failures = [];
+    const agentDir = process.env.PI_CODING_AGENT_DIR;
+    const call = await startPlan(cwd);
+    if (existsSync(join(agentDir, "pi-plan-mode.json"))) failures.push("pi-plan-mode.json created beside a legacy plan-mode.json");
+    const legacy = readJson(join(agentDir, "plan-mode.json"));
+    if (JSON.stringify(legacy) !== JSON.stringify(LEGACY_PLAN_MODE)) failures.push(`legacy plan-mode.json changed: ${JSON.stringify(legacy)}`);
+    if (!(await call("ls", { path: cwd }))?.block) failures.push("legacy defaultPlanTools [] ignored: Plan allowed ls");
     return { failures };
   },
 
@@ -236,18 +259,16 @@ const scenarios = {
   // defaultPlanTools must restore them, while edits and destructive bash stay blocked.
   async planMode({ cwd }) {
     const failures = [];
-    const { ui } = await recordingTuiContext();
-    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
     writeFileSync(join(cwd, "sample.ts"), "export const greet = 1;\n");
-    await session.prompt("/plan start");
-    const call = (toolName, input) => session.extensionRunner.emitToolCall({ type: "tool_call", toolName, toolCallId: `smoke-${toolName}`, input });
+    const call = await startPlan(cwd);
     for (const [toolName, input] of [["read", { path: join(cwd, "sample.ts") }], ["readSeek_tree", { path: cwd }], ["grep", { pattern: "greet" }], ["bash", { command: "cat sample.ts" }]]) {
       const result = await call(toolName, input);
       if (result?.block) failures.push(`Plan mode blocked ${toolName}: ${result.reason}`);
     }
-    for (const [toolName, input, expected] of [["edit", { path: "sample.ts" }], ["bash", { command: "rm -rf sample.ts" }]]) {
+    // cc-safety-net passes both calls, so only Plan's own policy can block them.
+    for (const [toolName, input, reason] of [["edit", { path: "sample.ts" }, /^Plan mode blocks mutating tool 'edit'/], ["bash", { command: "touch notes.txt" }, /^Plan mode blocks bash commands/]]) {
       const result = await call(toolName, input);
-      if (!result?.block) failures.push(`Plan mode allowed ${toolName} ${JSON.stringify(input)}; expected ${expected}`);
+      if (!result?.block || !reason.test(result.reason)) failures.push(`Plan mode did not block ${toolName} ${JSON.stringify(input)}: ${JSON.stringify(result)}`);
     }
     return { failures };
   },
@@ -278,7 +299,18 @@ const scenarios = {
     await openSession(cwd, { uiContext: ui, mode: "tui" });
     await new Promise((done) => setTimeout(done, 200));
     if (readFileSync(modelsPath, "utf8") !== before) failures.push("models.json was rewritten on startup");
+    // Unset retention: the package's own default, long, applies.
+    if (process.env.PI_CACHE_RETENTION !== "long") failures.push(`unset PI_CACHE_RETENTION became ${process.env.PI_CACHE_RETENTION}, expected long`);
     return { failures };
+  },
+
+  // An explicit PI_CACHE_RETENTION the user started Pi with survives load and session start.
+  async cacheRetention({ cwd }) {
+    const { ui } = await recordingTuiContext();
+    await openSession(cwd, { uiContext: ui, mode: "tui" });
+    await new Promise((done) => setTimeout(done, 50));
+    const actual = process.env.PI_CACHE_RETENTION;
+    return { failures: actual === "short" ? [] : [`explicit PI_CACHE_RETENTION=short became ${actual}`] };
   },
 
   async dylibs() {
@@ -340,9 +372,10 @@ const EXPLICIT = {
   "workflows.keywordTriggerEnabled": true,
   "fff.mode": "tools-only",
   "readseek.overrideTools": [],
-  "plan-mode.defaultPlanTools": ["readSeek_tree", "bash"],
+  "plan-mode.defaultPlanTools": [],
 };
 const MALFORMED = "{ not json\n";
+const LEGACY_PLAN_MODE = { defaultPlanTools: [], thinkingLevel: "low" };
 
 // Setups receive the scenario's isolated agent dir, project cwd, and HOME, and
 // may return extra environment variables.
@@ -352,7 +385,7 @@ const setups = {
     writeJson(join(agentDir, "subagents.json"), { workflowsEnabled: EXPLICIT["subagents.workflowsEnabled"], keep: "me" });
     writeJson(join(agentDir, "workflows/settings.json"), { keywordTriggerEnabled: EXPLICIT["workflows.keywordTriggerEnabled"] });
     writeJson(join(cwd, ".pi/settings.json"), { readseek: { overrideTools: EXPLICIT["readseek.overrideTools"] } });
-    writeJson(join(cwd, ".pi/pi-plan-mode.json"), { defaultPlanTools: EXPLICIT["plan-mode.defaultPlanTools"] });
+    writeJson(join(agentDir, "pi-plan-mode.json"), { defaultPlanTools: EXPLICIT["plan-mode.defaultPlanTools"] });
     return { PI_FFF_MODE: EXPLICIT["fff.mode"] };
   },
   project: (_agentDir, cwd) => writeJson(join(cwd, ".pi/subagents.json"), { workflowsEnabled: true }),
@@ -365,7 +398,9 @@ const setups = {
   readseek: () => {},
   tui: () => {},
   planMode: () => {},
+  planModeLegacy: (agentDir) => writeJson(join(agentDir, "plan-mode.json"), LEGACY_PLAN_MODE),
   safetyNet: () => {},
+  cacheRetention: () => ({ PI_CACHE_RETENTION: "short" }),
   // A custom OpenAI-compatible proxy model without cache compat flags: the shape
   // cache-optimizer offers to "fix", so an automatic write would show here.
   cacheOptimizer: (agentDir) => writeJson(join(agentDir, "models.json"), {
@@ -411,11 +446,12 @@ try {
     const home = join(scratch, name, "home");
     for (const dir of [agentDir, cwd, home]) mkdirSync(dir, { recursive: true });
     const extraEnv = setups[name](agentDir, cwd, home) ?? {};
-    const { PI_FFF_MODE: _ignored, ...baseEnv } = process.env;
+    const { PI_FFF_MODE: _fff, PI_CACHE_RETENTION: _retention, ...baseEnv } = process.env;
     const run = spawnSync(process.execPath, [import.meta.filename, `--scenario=${name}`], {
       cwd,
       encoding: "utf8",
-      env: { ...baseEnv, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...extraEnv },
+      // cc-safety-net appends audit logs under CC_SAFETY_NET_AUDIT_HOME; keep them in the scenario.
+      env: { ...baseEnv, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", CC_SAFETY_NET_AUDIT_HOME: home, ...extraEnv },
       timeout: 180_000,
     });
     const marker = run.stdout?.split("\n").find((l) => l.startsWith("@@SMOKE@@"));

@@ -120,24 +120,32 @@ export const readseekOverrideToolsDefault: PersistedPresetDefault<string[]> = {
 const PLAN_MODE_TOOLS = ["read", "readSeek_tree", "readSeek_grep", "readSeek_def", "readSeek_refs", "readSeek_search", "grep", "find", "ls", "bash"];
 
 /**
- * pi-plan-mode's automatic tool policy allows only Pi's own `read`/`grep`/`find`,
- * which 1st-pi no longer has: readseek and FFF own those names. Left unset, the
- * first `/plan` would admit no inspection tool at all, so the preset persists the
- * readseek/FFF equivalents as the default Plan tool selection.
+ * pi-plan-mode's automatic tool policy admits only Pi's native `read`/`grep`/`find`
+ * (plus `bash`, `powershell` and `ls`), and 1st-pi hands `read`/`grep`/`find` to
+ * readseek and FFF. Left unset, `/plan` would admit no file inspection at all, so
+ * the preset persists the readseek/FFF equivalents as the default Plan tool list.
  *
- * An explicit `defaultPlanTools` array, in the global or the project's own
- * pi-plan-mode.json, is the user's choice. Readseek's `read` is read-only and
- * included; `write` and `edit` stay out, so Plan stays read-only. Its managed
- * draft needs Pi's native read/write/edit, which readseek replaces anyway.
+ * Selecting tools explicitly also turns off Plan's managed draft, which needs Pi's
+ * native read/write/edit anyway. `write` and `edit` stay out, so Plan stays read-only.
  */
 export const planModeToolsDefault: PersistedPresetDefault<string[]> = {
   id: "plan-mode.defaultPlanTools",
   value: PLAN_MODE_TOOLS,
-  read: (cwd) =>
-    planModeToolNames(readJsonObject(join(cwd, ".pi", "pi-plan-mode.json"))) ??
-    planModeToolNames(readJsonObject(join(getAgentDir(), "pi-plan-mode.json"))),
-  write: (value) => mergeJsonObject(join(getAgentDir(), "pi-plan-mode.json"), (current) => ({ ...current, defaultPlanTools: value })),
+  read: () => planModeToolNames(readJsonObject(planModeSettingsPath())),
+  write: (value) => mergeJsonObject(planModeSettingsPath(), (current) => ({ ...current, defaultPlanTools: value })),
 };
+
+/**
+ * The one file pi-plan-mode reads: `<agentDir>/pi-plan-mode.json`, or the legacy
+ * `<agentDir>/plan-mode.json` while only that exists. Writing into the legacy file
+ * keeps the rest of the user's document effective; creating the canonical file
+ * beside it would shadow all of it.
+ */
+function planModeSettingsPath(): string {
+  const canonical = join(getAgentDir(), "pi-plan-mode.json");
+  const legacy = join(getAgentDir(), "plan-mode.json");
+  return !existsSync(canonical) && existsSync(legacy) ? legacy : canonical;
+}
 
 function planModeToolNames(file: JsonObject | undefined): string[] | undefined {
   const tools = file?.defaultPlanTools;
