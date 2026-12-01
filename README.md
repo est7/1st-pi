@@ -134,7 +134,7 @@ Preset 默认开启以下 TUI 增强，session 中持久化的个人选择优先
 | [pi-web-access](https://www.npmjs.com/package/pi-web-access) | Web 搜索、URL/GitHub/YouTube 访问、来源检查与可配置 provider routing |
 | [pi-everforest-tui](https://www.npmjs.com/package/pi-everforest-tui) | Everforest light/dark themes 与可选 TUI 增强 |
 | [pi-autoname](https://www.npmjs.com/package/pi-autoname) | 用模型为会话命名（首轮生成、任务收尾时修正、话题偏移时更新），`/autoname` 手动重命名，终端标题显示运行中动画 |
-| [pi-tidy](https://www.npmjs.com/package/pi-tidy) | 工具调用折叠：一次 run 折叠为一行摘要，连续调用分组，edit/write diff、失败与后台任务保持可见；`/tidy settings` 调整 |
+| [pi-tidy](https://www.npmjs.com/package/pi-tidy) | 工具调用折叠：一次 run 折叠为一行摘要，连续调用分组；展开的 run 中 edit/write diff、失败与后台任务保持可见（默认 run 结束后整轮折叠，用 `/tidy turn` 或 `Ctrl+O` 展开）；`/tidy settings` 调整 |
 | [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) | 多问题、选项预览和自由输入的结构化提问 UI |
 | [@narumitw/pi-goal](https://www.npmjs.com/package/@narumitw/pi-goal) | Session-scoped `/goal` 持续执行与完成/阻塞门禁 |
 | [@ff-labs/pi-fff](https://www.npmjs.com/package/@ff-labs/pi-fff) | 本地 Rust 模糊文件/内容搜索与 `@` 自动补全；`find`/`grep` 支持 workspace-relative 约束和 workspace 外的绝对路径 |
