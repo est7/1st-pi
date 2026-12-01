@@ -55,8 +55,11 @@
     "pack:dry-run": "npm pack --dry-run --json"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=1.1.0",
+    "@earendil-works/pi-coding-agent": ">=1.4.0",
     "@earendil-works/pi-tui": ">=1.1.0"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2"
   },
   "pi": {
     "extensions": [

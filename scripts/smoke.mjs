@@ -46,12 +46,13 @@ async function openSession(cwd, bindings = {}) {
   return { session, eventBus, agentDir, extensions: resourceLoader.getExtensions() };
 }
 
-// Exclusive TUI surfaces and the one extension allowed to set each. Several
-// extensions may call setStatus/setWidget with their own keys, so those are not listed.
+// Exclusive TUI surfaces and the one extension allowed to set each. setStatus and
+// setWidget are shared by key, so only the keys listed as `setStatus:<key>` are exclusive.
 const TUI_OWNERS = {
   setFooter: "pi-everforest-tui",
   setEditorComponent: "pi-everforest-tui",
   setWorkingIndicator: "pi-everforest-tui",
+  "setStatus:everforest-tui": "pi-everforest-tui",
   setHeader: "extensions/custom-header.ts",
   setTitle: "pi-autoname",
 };
@@ -73,25 +74,28 @@ async function recordingTuiContext() {
   const { initTheme, theme } = await import(pathToFileURL(themeModule).href);
   initTheme("dark");
   const calls = new Map();
-  const record = (name) => () => {
-    const owners = calls.get(name) ?? new Set();
+  const record = (surface) => {
+    const owners = calls.get(surface) ?? new Set();
     owners.add(callerOwner(new Error().stack));
-    calls.set(name, owners);
+    calls.set(surface, owners);
   };
   let editorFactory;
   const ui = {
     select: async () => undefined, confirm: async () => false, input: async () => undefined, notify: () => {},
-    onTerminalInput: () => () => {}, setStatus: () => {}, setWorkingMessage: () => {}, setWorkingVisible: () => {},
+    onTerminalInput: () => () => {}, setWorkingMessage: () => {}, setWorkingVisible: () => {},
     setHiddenThinkingLabel: () => {}, setWidget: () => {}, custom: async () => undefined, pasteToEditor: () => {},
     setEditorText: () => {}, getEditorText: () => "", editor: async () => undefined, addAutocompleteProvider: () => {},
     getAllThemes: () => [], getTheme: () => undefined, setTheme: () => ({ success: false }),
     getToolsExpanded: () => false, setToolsExpanded: () => {},
     get theme() { return theme; },
     getEditorComponent: () => editorFactory,
-    ...Object.fromEntries(Object.keys(TUI_OWNERS).map((name) => [name, record(name)])),
+    setFooter: () => record("setFooter"),
+    setWorkingIndicator: () => record("setWorkingIndicator"),
+    setHeader: () => record("setHeader"),
+    setTitle: () => record("setTitle"),
+    setStatus: (key) => record(`setStatus:${key}`),
+    setEditorComponent: (factory) => { editorFactory = factory; record("setEditorComponent"); },
   };
-  const recordEditor = ui.setEditorComponent;
-  ui.setEditorComponent = (factory) => { editorFactory = factory; recordEditor(); };
   return { ui, calls };
 }
 
@@ -205,7 +209,7 @@ const scenarios = {
     const failures = [];
     const { ui, calls } = await recordingTuiContext();
     const errors = [];
-    await openSession(cwd, { uiContext: ui, mode: "tui", onError: (e) => errors.push(`${e.extensionPath} ${e.event}: ${e.error}`) });
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui", onError: (e) => errors.push(`${e.extensionPath} ${e.event}: ${e.error}`) });
     // Everforest installs its editor chrome on the next tick.
     await new Promise((done) => setTimeout(done, 50));
     if (errors.length > 0) failures.push(`TUI extension errors: ${errors.join("; ")}`);
@@ -213,6 +217,17 @@ const scenarios = {
       const actual = [...(calls.get(surface) ?? [])];
       if (JSON.stringify(actual) !== JSON.stringify([owner])) failures.push(`${surface} set by ${JSON.stringify(actual)}, expected only ${owner}`);
     }
+
+    // pi-tidy owns transcript tool rendering: a finished bash call in Pi's real tool
+    // box folds into a group summary row instead of Pi's own `$ command` box.
+    const sdk = await import(pathToFileURL(join(root, "node_modules/@earendil-works/pi-coding-agent/dist/index.js")).href);
+    const bash = session.state.tools.find((t) => t.name === "bash");
+    const box = new sdk.ToolExecutionComponent("bash", "smoke-bash", { command: "echo hi" }, {}, bash, { requestRender() {} }, cwd);
+    box.markExecutionStarted();
+    box.setArgsComplete();
+    box.updateResult({ content: [{ type: "text", text: "hi" }], isError: false });
+    const rendered = box.render(80).join("\n").replace(/\x1b\[[0-9;]*m/g, "");
+    if (!/1 call\b.*bash×1/.test(rendered)) failures.push(`pi-tidy did not fold the bash box: ${JSON.stringify(rendered.trim().slice(0, 200))}`);
     return { failures };
   },
 

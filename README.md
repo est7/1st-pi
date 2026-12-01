@@ -8,7 +8,7 @@
 
 ## 安装
 
-需要 Pi `>=1.1.0`；`@tintinweb/pi-subagents` 0.20 起要求该版本，`pi-btw` 0.7 起要求 `>=0.85.1`。`pi-web-access` 0.44 起要求 Node `>=22.19.0`。
+需要 Pi `>=1.4.0`，因为 `pi-autoname` 的 Pi peer 是 `^1.4.0`，`pi-context-view` 的 `/context` 需要 `>=1.3`。`pi-btw` 0.7 起要求 `>=0.85.1`。`pi-web-access` 0.44 起要求 Node `>=22.19.0`。
 
 macOS 上 `pi-readseek` 的原生二进制动态链接 Homebrew 库，缺少任意一个时 `read`/`edit`/`write` 会因 dyld 报错失败（0.11 起新增 `ftxui`，0.12.1 起新增 `re2`，0.13.11 起新增 `libgit2`）：
 
@@ -149,7 +149,7 @@ Preset 默认开启以下 TUI 增强，session 中持久化的个人选择优先
 
 当前 dependency extension 版本以 `package.json` 与 lockfile 为准；维护时使用 npm `latest` 稳定标签，并运行 `npm run check:outdated` 确认没有落后版本。该检查会指出 `package.json` 范围挡住最新版的依赖（例如 `^0.20.0` 不包含 0.21.0，`npm install` 不会提示），以及 lockfile 落后于范围的依赖。
 
-Themes 是发布所需的静态资源，会从锁定依赖 `pi-everforest-tui` 同步到本包。`init` skill（生成或更新 `AGENTS.md`）原先同步自 `pi-init`，现在是本仓库自己维护的 skill，不再依赖该包。`pi-web-access` 从 0.14.0 起不再提供 `librarian` skill，preset 同步移除该过期副本，保留 extension 自身的搜索、抓取与 source-check surface。更新 dependencies 后运行：
+Themes 是发布所需的静态资源，会从锁定依赖 `pi-everforest-tui` 同步到本包。`init` skill（生成或更新 `AGENTS.md`）原先同步自 `pi-init`，现在是本仓库自己维护的 skill，不再依赖该包；来源与 MIT 授权记录在 `skills/init/NOTICE.md`。`pi-web-access` 从 0.14.0 起不再提供 `librarian` skill，preset 同步移除该过期副本，保留 extension 自身的搜索、抓取与 source-check surface。更新 dependencies 后运行：
 
 ```bash
 npm run sync:resources
@@ -158,6 +158,8 @@ npm run check:resources
 
 `prepack` 会执行相同校验，防止静态副本与依赖版本漂移。
 
+`package.json#overrides` 把 `cross-spawn` 固定到 `^7.1.2`，以修复 [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)（Windows 下 spawn 批处理文件的命令注入）。原因是 Pi 1.7.0 精确依赖 `cross-spawn@7.0.6`。npm 只在本仓库作为根项目安装时应用 overrides，通过 `pi install` 安装 preset 的用户仍会拿到 Pi 自己锁定的版本，需等 Pi 上游升级。Pi 发布修复版后删除该 override。
+
 TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.json` 的 `owners` 为准，smoke 会校验）：
 
 - `pi-everforest-tui`：全局主题、editor chrome、working/status/footer、Command Center 与 Theme Lab
@@ -165,7 +167,7 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - `pi-readseek`：`read`、`edit`、`write` 及 `readSeek_*`；preset 移除 `readSeek_grep` 的“优先于 `grep`”提示，默认内容搜索仍由 FFF `grep` 负责
 - `pi-tidy`：负责 transcript 内工具调用、消息框、用户 `!` bash 与 thinking 的折叠和边框显示；不注册工具，`bash`/`write`/`read` 的显示通过 `registerToolRenderer` 叠加在实际 owner 之上，不改变执行或存储的消息。它不碰 editor、footer、status、working indicator 或主题，这些仍归 `pi-everforest-tui`。该包 patch Pi 内部组件的 prototype，升级 Pi 后需复验；结构不符时回退到 Pi 原生显示并在 session 开始时提示。只有 `/tidy settings` 会写入 `settings.json` 的 `tidy` 对象。license 为 MIT
 - `pi-autoname`：唯一的终端标题 owner（`setTitle`）。首次加载时在 `~/.pi/agent/pi-autoname.json` 生成默认配置；命名默认使用当前 session 的模型，会产生少量额外模型请求，可在该文件中设置 `"enabled": false` 关闭 AI 命名，或 `"titleSpinner": false` 关闭标题动画
-- `pi-context-view`：`/context`。view 打开时若还没有任何请求，会发起一次被拦截、不到达 provider 的 silent probe 来捕获请求快照；只有 `/context config` 会写 `~/.pi/agent/extensions/pi-context-view.json`
+- `pi-context-view`：`/context`。view 打开时若还没有任何请求，会发起一次被拦截、不到达 provider 的 silent probe 来捕获请求快照。配置文件为 `<Pi agent 目录>/extensions/pi-context-view.json`（通常是 `~/.pi/agent/extensions/`）：`/context config` 写入带默认值的文件；在 `/context` 里切换图标样式后按 Escape 也会持久化 `iconStyle`
 - Pi built-ins：`bash`、`ls` 的执行及工具展开时的原生渲染
 - Pi 内置 MCP：负责 MCP servers、`/mcp` 与 `pi mcp add/list`，读取 `~/.pi/agent/mcp.json` 与 `.pi/mcp.json`。preset 不再捆绑 `pi-mcp-adapter`；原先放在 `.mcp.json` 或 `~/.config/mcp/mcp.json` 的 servers 需要移入上述文件。曾加载 0.3.0 的用户，`settings.json` 的 `extensions` 中可能残留 adapter 写入的 `-builtin:mcp`，需在 `pi config` → Built-in 重新开启 MCP
 - Tasks、Subagents、Workflows、Goal、BTW、Context 与 Memory：继续使用各 package 自己的领域 UI；`workflow` tool 只由 `@quintinshaw/pi-dynamic-workflows` 提供
@@ -176,7 +178,7 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 
 | 旧包 | 替换为 | 用户可见变化 |
 |---|---|---|
-| `@pi-kaush/pi-tool-call-markers` | `pi-tidy` | `/toggle-info` 与 `PI_TOOL_CALL_MARKERS_*` 环境变量不再生效；改用 `/tidy settings`，或在 `settings.json` 设置 `{ "tidy": { "collapseTurns": "off" } }` 关闭整轮折叠，`{ "tidy": { "enabled": false } }` 完全关闭 |
+| `@pi-kaush/pi-tool-call-markers` | `pi-tidy` | `/toggle-info`、`PI_TOOL_CALL_MARKERS_COLLAPSE_PARALLEL` 与 `PI_ALWAYS_EXPANDED_TOOL_CALL_MARKERS` 不再生效。改用 `/tidy settings`，或写入 `settings.json`：`{ "tidy": { "groupTools": false } }` 让每次调用单独成框、`{ "tidy": { "alwaysShowTools": ["edit","write","…"] } }` 指定不折叠的工具、`{ "tidy": { "collapseTurns": "off" } }` 关闭整轮折叠、`{ "tidy": { "enabled": false } }` 完全关闭。注意整轮折叠（默认 `afterRun`）也会收起 `alwaysShowTools` 的 diff，可用 `/tidy turn` 或 `Ctrl+O` 展开 |
 | `@mrclrchtr/supi-context` | `pi-context-view` | `/supi-context` 改为 `/context`；不再有 `context_report` 工具 |
 | `pi-session-name` | `pi-autoname` | 标题由模型生成并会随任务更新；`/autoname` 手动重命名 |
 | `pi-init` | 本仓库 `skills/init` | 无变化，`/skill:init` 照常可用 |
