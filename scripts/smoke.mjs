@@ -177,6 +177,31 @@ const scenarios = {
     if (systemOnly?.missing.length) failures.push(`system or @rpath dylibs reported missing: ${systemOnly.missing.join(", ")}`);
     return { failures };
   },
+
+  // An upgrade that adds a dylib the user lacks must not strand an overrideTools
+  // array persisted while the binary still loaded: built-ins keep working and the
+  // user's settings stay untouched.
+  async brokenReadseek({ cwd }) {
+    if (process.platform !== "darwin") return { failures: [], skipped: "not macOS" };
+    const failures = [];
+    const settingsPath = join(process.env.HOME, ".pi/agent/settings.json");
+    const settingsBefore = readFileSync(settingsPath, "utf8");
+    const { session, extensions } = await openSession(cwd);
+    if (extensions.errors.length > 0) failures.push(`extension errors: ${JSON.stringify(extensions.errors)}`);
+    const tools = session.getAllTools();
+    const readseekTools = tools.filter((t) => t.sourceInfo?.path?.endsWith("extensions/packages/readseek.ts")).map((t) => t.name);
+    if (readseekTools.length > 0) failures.push(`broken readseek still registered: ${readseekTools.join(", ")}`);
+    for (const name of ["read", "edit", "write"]) {
+      const owner = tools.find((t) => t.name === name)?.sourceInfo?.path;
+      if (owner !== `builtin:${name}`) failures.push(`${name} owned by ${owner}, expected the built-in`);
+    }
+    const file = join(cwd, "sample.txt");
+    writeFileSync(file, "still readable\n");
+    const shown = await session.state.tools.find((t) => t.name === "read").execute("r1", { path: file });
+    if (shown.isError || !text(shown).includes("still readable")) failures.push(`built-in read failed: ${text(shown).slice(0, 300)}`);
+    if (readFileSync(settingsPath, "utf8") !== settingsBefore) failures.push("readseek settings were rewritten");
+    return { failures };
+  },
 };
 
 const EXPLICIT = {
@@ -206,6 +231,25 @@ const setups = {
   },
   readseek: () => {},
   dylibs: () => {},
+  // A copy of the real binary whose first Homebrew dylib points at a missing file,
+  // plus the overrideTools array an earlier healthy preset already persisted.
+  brokenReadseek: (_agentDir, _cwd, home) => {
+    if (process.platform !== "darwin") return;
+    writeJson(join(home, ".pi/agent/settings.json"), { readseek: { overrideTools: ["read", "edit", "write"] } });
+    const requireFromRoot = createRequire(join(root, "package.json"));
+    const requireFromReadseek = createRequire(requireFromRoot.resolve("pi-readseek"));
+    const metaDir = dirname(requireFromReadseek.resolve("@jarkkojs/readseek/package.json"));
+    const platformJson = requireFromReadseek.resolve(`@jarkkojs/readseek-darwin-${process.arch}/package.json`, { paths: [metaDir] });
+    const source = join(dirname(platformJson), "bin", "readseek");
+    const dylib = execFileSync("otool", ["-L", source], { encoding: "utf8" })
+      .split("\n").map((l) => l.trim().split(" (")[0]).find((l) => l.startsWith("/opt/homebrew/opt/") || l.startsWith("/usr/local/opt/"));
+    if (!dylib) throw new Error("readseek links no Homebrew dylib to break");
+    const binary = join(home, "readseek");
+    execFileSync("cp", [source, binary]);
+    execFileSync("install_name_tool", ["-change", dylib, `${dylib}.missing`, binary], { stdio: "ignore" });
+    execFileSync("codesign", ["--force", "--sign", "-", binary], { stdio: "ignore" });
+    return { READSEEK_BINARY: binary };
+  },
 };
 
 const child = process.argv.find((a) => a.startsWith("--scenario="))?.slice("--scenario=".length);

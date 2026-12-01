@@ -76,9 +76,12 @@ function missingDylibs(dylibs: string[], exists: (path: string) => boolean = exi
 function missingDylibsMessage(missing: string[]): string {
   const formulas = [...new Set(missing.map((dylib) => BREW_FORMULA.exec(dylib)?.[1]).filter((f): f is string => !!f))];
   const unknown = missing.filter((dylib) => !BREW_FORMULA.test(dylib));
-  const lines = ["pi-readseek's native binary is missing shared libraries, so read/edit/write will fail until they are installed."];
+  const lines = [
+    "pi-readseek's native binary is missing shared libraries, so readseek is disabled and read/edit/write stay on Pi's built-ins.",
+  ];
   if (formulas.length > 0) lines.push(`Run: brew install ${formulas.join(" ")}`);
   if (unknown.length > 0) lines.push(`Missing: ${unknown.join(", ")}`);
+  lines.push("Then run /reload to enable readseek.");
   return lines.join("\n");
 }
 

@@ -18,16 +18,19 @@ export default function readseekAdapter(pi: ExtensionAPI): void {
   // The macOS binary links Homebrew dylibs it does not ship; surface the exact
   // brew command up front instead of a dyld crash on the first read.
   const warning = diagnoseReadseekDylibs()?.warning;
-  // Hand read/edit/write to readseek only when its binary can load; otherwise the
-  // built-ins keep working until the user installs the missing libraries.
-  if (!warning) applyPresetDefault(readseekOverrideToolsDefault, process.cwd());
   if (warning) {
+    // Register nothing: an `overrideTools` array persisted while the binary worked
+    // would otherwise hand read/edit/write to a binary dyld cannot load, and the
+    // readSeek_* tools and routing prompt would fail the same way. The user's
+    // settings stay untouched and take effect again on /reload once installed.
     pi.on("session_start", async (_event, ctx) => {
       if (ctx.hasUI) ctx.ui.notify(warning, "warning");
       else console.warn(warning);
     });
+    return;
   }
 
+  applyPresetDefault(readseekOverrideToolsDefault, process.cwd());
   // A proxy (not a temporary pi.registerTool swap) also intercepts tools registered later.
   registerReadseek(
     new Proxy(pi, {
