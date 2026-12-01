@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -131,20 +131,30 @@ const PLAN_MODE_TOOLS = ["read", "readSeek_tree", "readSeek_grep", "readSeek_def
 export const planModeToolsDefault: PersistedPresetDefault<string[]> = {
   id: "plan-mode.defaultPlanTools",
   value: PLAN_MODE_TOOLS,
-  read: () => planModeToolNames(readJsonObject(planModeSettingsPath())),
-  write: (value) => mergeJsonObject(planModeSettingsPath(), (current) => ({ ...current, defaultPlanTools: value })),
+  read: () => {
+    const { canonical, legacy } = planModeSettingsPaths();
+    return planModeToolNames(readJsonObject(entryExists(canonical) || !entryExists(legacy) ? canonical : legacy));
+  },
+  write: (value) => {
+    const { canonical, legacy } = planModeSettingsPaths();
+    // A lone legacy file is the user's whole settings document; a canonical file
+    // beside it would shadow it, so the preset leaves both alone.
+    if (!entryExists(canonical) && entryExists(legacy)) return false;
+    // pi-plan-mode opens its settings with O_NOFOLLOW and ignores anything but a
+    // regular file; writing through a link would edit the target and still not count.
+    if (entryExists(canonical) && !lstatSync(canonical).isFile()) return false;
+    return mergeJsonObject(canonical, (current) => ({ ...current, defaultPlanTools: value }));
+  },
 };
 
-/**
- * The one file pi-plan-mode reads: `<agentDir>/pi-plan-mode.json`, or the legacy
- * `<agentDir>/plan-mode.json` while only that exists. Writing into the legacy file
- * keeps the rest of the user's document effective; creating the canonical file
- * beside it would shadow all of it.
- */
-function planModeSettingsPath(): string {
-  const canonical = join(getAgentDir(), "pi-plan-mode.json");
-  const legacy = join(getAgentDir(), "plan-mode.json");
-  return !existsSync(canonical) && existsSync(legacy) ? legacy : canonical;
+/** pi-plan-mode reads `<agentDir>/pi-plan-mode.json`, or the legacy `plan-mode.json` while only that exists. */
+function planModeSettingsPaths(): { canonical: string; legacy: string } {
+  return { canonical: join(getAgentDir(), "pi-plan-mode.json"), legacy: join(getAgentDir(), "plan-mode.json") };
+}
+
+/** Whether a directory entry exists, without following a symlink (a dangling one counts). */
+function entryExists(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 }
 
 function planModeToolNames(file: JsonObject | undefined): string[] | undefined {

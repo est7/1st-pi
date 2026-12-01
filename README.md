@@ -203,12 +203,13 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 | readseek `overrideTools` | `["read","edit","write"]` | `~/.pi/agent/settings.json` 的 `readseek` | 全局或项目 `.pi/settings.json` 中任意 `readseek.overrideTools` 数组（含 `[]`） |
 | pi-subagents `workflowsEnabled` | `false` | `~/.pi/agent/subagents.json` | 全局或项目 `subagents.json` 中的 `true`/`false` |
 | Workflow `keywordTriggerEnabled` | `false` | workflow 全局 `settings.json` | 全局或项目 workflow 设置中的 `true`/`false` |
-| pi-plan-mode `defaultPlanTools` | `read`、`readSeek_tree`/`_grep`/`_def`/`_refs`/`_search`、`grep`、`find`、`ls`、`bash` | `<Pi agent 目录>/pi-plan-mode.json`（仅有旧文件时写入 `<Pi agent 目录>/plan-mode.json`） | 该文件中任意 `defaultPlanTools` 数组（含 `[]`）；只存在旧 `plan-mode.json` 时 preset 完全不写 |
+| pi-plan-mode `defaultPlanTools` | `read`、`readSeek_tree`/`_grep`/`_def`/`_refs`/`_search`、`grep`、`find`、`ls`、`bash` | 只写 `<Pi agent 目录>/pi-plan-mode.json` | 该文件中任意 `defaultPlanTools` 数组（含 `[]`） |
 
 - readseek：仅当原生二进制的 dylib 齐全时才写入默认值并注册 readseek；否则即使已有 `overrideTools` 设置也不接管，`read/edit/write` 保持 Pi built-ins，并提示 `brew install`，设置文件原样保留。要保留 built-ins，设置 `"readseek": { "overrideTools": [] }`；`grep` 不应加入该数组，它由 FFF 接管
 - pi-subagents：关闭其 `SubagentWorkflow`，避免每次启动出现 workflow 冲突 warning（见 [tintinweb/pi-subagents#283](https://github.com/tintinweb/pi-subagents/issues/283)）；设为 `true` 可强制两套 workflow 并存，不推荐
 - Workflow 关键词触发关闭不影响 `/workflows` 及已保存 workflow 的 slash commands
-- pi-plan-mode：没有这个默认值时，Plan 只允许 Pi 原生 `read`/`grep`/`find`，而它们已被 readseek/FFF 取代，`/plan` 会拒绝所有检查工具。`bash` 仍只放行 Plan 审核过的只读命令；编辑类工具始终被拦截。会话内用 `/plan tools` 选择的工具优先于该默认值。注意 pi-plan-mode 只读 `<Pi agent 目录>` 下的设置，项目级 `.pi/pi-plan-mode.json` 不生效，所以这里没有 project 级覆盖层
+- pi-plan-mode：没有这个默认值时，Plan 的自动策略只放行 Pi 原生 `read`/`grep`/`find`/`ls` 与受限 `bash`/`powershell`，而 `read`/`grep`/`find` 已被 readseek/FFF 取代，`/plan` 会拒绝这些检查工具。编辑类工具始终被拦截。会话内用 `/plan tools` 选择的工具优先于该默认值
+- pi-plan-mode 只读 `<Pi agent 目录>` 下的设置，没有 project 级覆盖层。preset 只写 `<Pi agent 目录>/pi-plan-mode.json`，且只在它是一个普通文件或还不存在时写；若该路径是符号链接（pi-plan-mode 用 `O_NOFOLLOW` 打开，本来就会忽略它）或只有旧的 `<Pi agent 目录>/plan-mode.json`，preset 一个字节都不写，旧文件继续生效。managed draft 需要 automatic 工具选择，并且 Pi 原生 `read`/`write`/`edit` 都处于激活状态；preset 写入的是显式工具列表，所以即使恢复了原生工具也不会开 draft，想要 draft 时在 `/plan tools` 里选
 - 修改上述配置后运行 `/reload`
 
 ## Preset maintenance skill

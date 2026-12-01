@@ -7,7 +7,7 @@
 // Each scenario runs in its own child process because several packages cache
 // config paths at module scope.
 import { spawnSync, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -180,12 +180,20 @@ const scenarios = {
   async planModeLegacy({ cwd }) {
     const failures = [];
     const agentDir = process.env.PI_CODING_AGENT_DIR;
-    const call = await startPlan(cwd);
+    await startPlan(cwd);
     if (existsSync(join(agentDir, "pi-plan-mode.json"))) failures.push("pi-plan-mode.json created beside a legacy plan-mode.json");
     const legacy = readJson(join(agentDir, "plan-mode.json"));
     if (JSON.stringify(legacy) !== JSON.stringify(LEGACY_PLAN_MODE)) failures.push(`legacy plan-mode.json changed: ${JSON.stringify(legacy)}`);
-    if (!(await call("ls", { path: cwd }))?.block) failures.push("legacy defaultPlanTools [] ignored: Plan allowed ls");
     return { failures };
+  },
+
+  // pi-plan-mode refuses a settings path that is not a regular file (O_NOFOLLOW);
+  // the preset must not write through a symlinked pi-plan-mode.json into its target.
+  async planModeSymlink({ cwd }) {
+    await startPlan(cwd);
+    const target = join(process.env.HOME, "dotfiles-plan-mode.json");
+    const after = readFileSync(target, "utf8");
+    return { failures: after === `${JSON.stringify(LINKED_PLAN_MODE, null, 2)}\n` ? [] : [`symlink target rewritten: ${after}`] };
   },
 
   // An explicit project-level choice must stop the preset from writing globally.
@@ -375,7 +383,9 @@ const EXPLICIT = {
   "plan-mode.defaultPlanTools": [],
 };
 const MALFORMED = "{ not json\n";
-const LEGACY_PLAN_MODE = { defaultPlanTools: [], thinkingLevel: "low" };
+// No defaultPlanTools: the preset would have something to add, and must not.
+const LEGACY_PLAN_MODE = { thinkingLevel: "low", keep: "me" };
+const LINKED_PLAN_MODE = { thinkingLevel: "low", keep: "me" };
 
 // Setups receive the scenario's isolated agent dir, project cwd, and HOME, and
 // may return extra environment variables.
@@ -399,6 +409,11 @@ const setups = {
   tui: () => {},
   planMode: () => {},
   planModeLegacy: (agentDir) => writeJson(join(agentDir, "plan-mode.json"), LEGACY_PLAN_MODE),
+  planModeSymlink: (agentDir, _cwd, home) => {
+    const target = join(home, "dotfiles-plan-mode.json");
+    writeJson(target, LINKED_PLAN_MODE);
+    symlinkSync(target, join(agentDir, "pi-plan-mode.json"));
+  },
   safetyNet: () => {},
   cacheRetention: () => ({ PI_CACHE_RETENTION: "short" }),
   // A custom OpenAI-compatible proxy model without cache compat flags: the shape
