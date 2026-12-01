@@ -7,7 +7,7 @@
 // Each scenario runs in its own child process because several packages cache
 // config paths at module scope.
 import { spawnSync, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -99,6 +99,14 @@ async function recordingTuiContext() {
   return { ui, calls };
 }
 
+/** Starts `/plan` in a TUI session and returns a tool_call probe that reports Plan's verdict. */
+async function startPlan(cwd) {
+  const { ui } = await recordingTuiContext();
+  const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+  await session.prompt("/plan start");
+  return (toolName, input) => session.extensionRunner.emitToolCall({ type: "tool_call", toolName, toolCallId: `smoke-${toolName}-${JSON.stringify(input)}`, input });
+}
+
 const text = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
 
 /** Scenario bodies run inside the child process and return a list of failures. */
@@ -162,6 +170,53 @@ const scenarios = {
     for (const name of ["grep", "read"]) {
       if (owner(name) !== `builtin:${name}`) failures.push(`explicit choice ignored: ${name} owned by ${owner(name)}`);
     }
+    const planned = await (await startPlan(cwd))("ls", { path: cwd });
+    if (!planned?.block) failures.push("explicit defaultPlanTools [] ignored: Plan allowed ls");
+    return { failures };
+  },
+
+  // A legacy <agentDir>/plan-mode.json is pi-plan-mode's settings while the canonical
+  // file is missing: the preset must not create a canonical file that shadows it.
+  async planModeLegacy({ cwd }) {
+    const failures = [];
+    const agentDir = process.env.PI_CODING_AGENT_DIR;
+    await startPlan(cwd);
+    if (existsSync(join(agentDir, "pi-plan-mode.json"))) failures.push("pi-plan-mode.json created beside a legacy plan-mode.json");
+    const legacy = readJson(join(agentDir, "plan-mode.json"));
+    if (JSON.stringify(legacy) !== JSON.stringify(LEGACY_PLAN_MODE)) failures.push(`legacy plan-mode.json changed: ${JSON.stringify(legacy)}`);
+    return { failures };
+  },
+
+  // pi-plan-mode refuses a settings path that is not a regular file (O_NOFOLLOW);
+  // the preset must not write through a symlinked pi-plan-mode.json into its target.
+  async planModeSymlink({ cwd }) {
+    await startPlan(cwd);
+    const target = join(process.env.HOME, "dotfiles-plan-mode.json");
+    const after = readFileSync(target, "utf8");
+    return { failures: after === `${JSON.stringify(LINKED_PLAN_MODE, null, 2)}\n` ? [] : [`symlink target rewritten: ${after}`] };
+  },
+
+  // A nonregular Plan settings entry must never be opened: pi-plan-mode's own open is
+  // O_NOFOLLOW + nonblocking and keeps only regular files, so such an entry is inert.
+  // A FIFO (or a symlink to one) blocks any plain read or write of it forever.
+  async planModeNonRegular({ cwd }) {
+    const agentDir = process.env.PI_CODING_AGENT_DIR;
+    const fifo = join(process.env.HOME, "fifo-settings"); // created by the setup
+    // No mkfifo (Windows): nothing was planted, so there is no fixture to assert on.
+    if (!existsSync(fifo)) return { failures: [], skipped: "mkfifo unavailable" };
+    const before = lstatSync(fifo);
+    const linkBefore = lstatSync(join(agentDir, "pi-plan-mode.json"));
+    const started = Date.now();
+    await startPlan(cwd);
+    const elapsed = Date.now() - started;
+    const failures = [];
+    const after = lstatSync(fifo);
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) failures.push("the FIFO was written during startup");
+    // The symlink must survive as the same link: a replaced entry means the preset wrote through it.
+    const link = lstatSync(join(agentDir, "pi-plan-mode.json"));
+    if (!link.isSymbolicLink() || link.ino !== linkBefore.ino) failures.push("the symlinked settings entry was replaced");
+    if (existsSync(join(agentDir, "plan-mode.json"))) failures.push("a legacy plan-mode.json appeared beside the symlink");
+    if (elapsed > STARTUP_DEADLINE_MS) failures.push(`startup took ${elapsed}ms; a nonregular settings read blocked it`);
     return { failures };
   },
 
@@ -231,6 +286,65 @@ const scenarios = {
     return { failures };
   },
 
+  // With Pi's own read/grep/find gone (readseek and FFF own those names), Plan mode's
+  // automatic policy would admit no inspection tool. The preset's persisted
+  // defaultPlanTools must restore them, while edits and destructive bash stay blocked.
+  async planMode({ cwd }) {
+    const failures = [];
+    writeFileSync(join(cwd, "sample.ts"), "export const greet = 1;\n");
+    const call = await startPlan(cwd);
+    for (const [toolName, input] of [["read", { path: join(cwd, "sample.ts") }], ["readSeek_tree", { path: cwd }], ["grep", { pattern: "greet" }], ["bash", { command: "cat sample.ts" }]]) {
+      const result = await call(toolName, input);
+      if (result?.block) failures.push(`Plan mode blocked ${toolName}: ${result.reason}`);
+    }
+    // cc-safety-net passes both calls, so only Plan's own policy can block them.
+    for (const [toolName, input, reason] of [["edit", { path: "sample.ts" }, /^Plan mode blocks mutating tool 'edit'/], ["bash", { command: "touch notes.txt" }, /^Plan mode blocks bash commands/]]) {
+      const result = await call(toolName, input);
+      if (!result?.block || !reason.test(result.reason)) failures.push(`Plan mode did not block ${toolName} ${JSON.stringify(input)}: ${JSON.stringify(result)}`);
+    }
+    return { failures };
+  },
+
+  // cc-safety-net vetoes destructive shell commands before they run and lets ordinary ones through.
+  async safetyNet({ cwd }) {
+    const failures = [];
+    const { session } = await openSession(cwd);
+    const bash = (command) => session.extensionRunner.emitToolCall({ type: "tool_call", toolName: "bash", toolCallId: `smoke-${command}`, input: { command } });
+    for (const command of ["git reset --hard HEAD~1", "rm -rf ~", "bash -c 'git push --force origin main'"]) {
+      const result = await bash(command);
+      if (!result?.block) failures.push(`cc-safety-net allowed destructive command: ${command}`);
+    }
+    for (const command of ["git status --short", "ls -la", "rm -rf ./build"]) {
+      const result = await bash(command);
+      if (result?.block) failures.push(`cc-safety-net blocked benign command ${command}: ${result.reason}`);
+    }
+    return { failures };
+  },
+
+  // pi-cache-optimizer edits models.json only through its confirmed `/cache-optimizer fix`;
+  // a TUI startup must leave the file byte-for-byte untouched.
+  async cacheOptimizer({ cwd }) {
+    const failures = [];
+    const modelsPath = join(process.env.PI_CODING_AGENT_DIR, "models.json");
+    const before = readFileSync(modelsPath, "utf8");
+    const { ui } = await recordingTuiContext();
+    await openSession(cwd, { uiContext: ui, mode: "tui" });
+    await new Promise((done) => setTimeout(done, 200));
+    if (readFileSync(modelsPath, "utf8") !== before) failures.push("models.json was rewritten on startup");
+    // Unset retention: the package's own default, long, applies.
+    if (process.env.PI_CACHE_RETENTION !== "long") failures.push(`unset PI_CACHE_RETENTION became ${process.env.PI_CACHE_RETENTION}, expected long`);
+    return { failures };
+  },
+
+  // An explicit PI_CACHE_RETENTION the user started Pi with survives load and session start.
+  async cacheRetention({ cwd }) {
+    const { ui } = await recordingTuiContext();
+    await openSession(cwd, { uiContext: ui, mode: "tui" });
+    await new Promise((done) => setTimeout(done, 50));
+    const actual = process.env.PI_CACHE_RETENTION;
+    return { failures: actual === "short" ? [] : [`explicit PI_CACHE_RETENTION=short became ${actual}`] };
+  },
+
   async dylibs() {
     const failures = [];
     if (process.platform !== "darwin") return { failures, skipped: "not macOS" };
@@ -290,8 +404,14 @@ const EXPLICIT = {
   "workflows.keywordTriggerEnabled": true,
   "fff.mode": "tools-only",
   "readseek.overrideTools": [],
+  "plan-mode.defaultPlanTools": [],
 };
 const MALFORMED = "{ not json\n";
+// No defaultPlanTools: the preset would have something to add, and must not.
+const LEGACY_PLAN_MODE = { thinkingLevel: "low", keep: "me" };
+/** A scenario whose startup exceeds this stalled on a blocking read (the child times out at 180s). */
+const STARTUP_DEADLINE_MS = 60_000;
+const LINKED_PLAN_MODE = { thinkingLevel: "low", keep: "me" };
 
 // Setups receive the scenario's isolated agent dir, project cwd, and HOME, and
 // may return extra environment variables.
@@ -301,6 +421,7 @@ const setups = {
     writeJson(join(agentDir, "subagents.json"), { workflowsEnabled: EXPLICIT["subagents.workflowsEnabled"], keep: "me" });
     writeJson(join(agentDir, "workflows/settings.json"), { keywordTriggerEnabled: EXPLICIT["workflows.keywordTriggerEnabled"] });
     writeJson(join(cwd, ".pi/settings.json"), { readseek: { overrideTools: EXPLICIT["readseek.overrideTools"] } });
+    writeJson(join(agentDir, "pi-plan-mode.json"), { defaultPlanTools: EXPLICIT["plan-mode.defaultPlanTools"] });
     return { PI_FFF_MODE: EXPLICIT["fff.mode"] };
   },
   project: (_agentDir, cwd) => writeJson(join(cwd, ".pi/subagents.json"), { workflowsEnabled: true }),
@@ -312,6 +433,28 @@ const setups = {
   },
   readseek: () => {},
   tui: () => {},
+  planMode: () => {},
+  planModeLegacy: (agentDir) => writeJson(join(agentDir, "plan-mode.json"), LEGACY_PLAN_MODE),
+  // The Plan settings entry is a symlink to an inert FIFO; nothing may open it.
+  // mkfifo is POSIX-only: without it the scenario reports skipped, not failed.
+  planModeNonRegular: (agentDir, _cwd, home) => {
+    if (spawnSync("mkfifo", ["--version"]).error) return;
+    const fifo = join(home, "fifo-settings");
+    execFileSync("mkfifo", [fifo]);
+    symlinkSync(fifo, join(agentDir, "pi-plan-mode.json"));
+  },
+  planModeSymlink: (agentDir, _cwd, home) => {
+    const target = join(home, "dotfiles-plan-mode.json");
+    writeJson(target, LINKED_PLAN_MODE);
+    symlinkSync(target, join(agentDir, "pi-plan-mode.json"));
+  },
+  safetyNet: () => {},
+  cacheRetention: () => ({ PI_CACHE_RETENTION: "short" }),
+  // A custom OpenAI-compatible proxy model without cache compat flags: the shape
+  // cache-optimizer offers to "fix", so an automatic write would show here.
+  cacheOptimizer: (agentDir) => writeJson(join(agentDir, "models.json"), {
+    providers: { proxy: { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "x", models: [{ id: "smoke-model" }] } },
+  }),
   dylibs: () => {},
   // A copy of the real binary whose first Homebrew dylib points at a missing file,
   // plus the overrideTools array an earlier healthy preset already persisted.
@@ -352,11 +495,12 @@ try {
     const home = join(scratch, name, "home");
     for (const dir of [agentDir, cwd, home]) mkdirSync(dir, { recursive: true });
     const extraEnv = setups[name](agentDir, cwd, home) ?? {};
-    const { PI_FFF_MODE: _ignored, ...baseEnv } = process.env;
+    const { PI_FFF_MODE: _fff, PI_CACHE_RETENTION: _retention, ...baseEnv } = process.env;
     const run = spawnSync(process.execPath, [import.meta.filename, `--scenario=${name}`], {
       cwd,
       encoding: "utf8",
-      env: { ...baseEnv, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", ...extraEnv },
+      // cc-safety-net appends audit logs under CC_SAFETY_NET_AUDIT_HOME; keep them in the scenario.
+      env: { ...baseEnv, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", CC_SAFETY_NET_AUDIT_HOME: home, ...extraEnv },
       timeout: 180_000,
     });
     const marker = run.stdout?.split("\n").find((l) => l.startsWith("@@SMOKE@@"));

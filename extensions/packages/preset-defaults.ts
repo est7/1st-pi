@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -116,12 +116,66 @@ export const readseekOverrideToolsDefault: PersistedPresetDefault<string[]> = {
     }),
 };
 
+/** The tools Plan mode may run while it is active. */
+const PLAN_MODE_TOOLS = ["read", "readSeek_tree", "readSeek_grep", "readSeek_def", "readSeek_refs", "readSeek_search", "grep", "find", "ls", "bash"];
+
+/**
+ * pi-plan-mode's automatic tool policy admits only Pi's native `read`/`grep`/`find`
+ * (plus `bash`, `powershell` and `ls`), and 1st-pi hands `read`/`grep`/`find` to
+ * readseek and FFF. Left unset, `/plan` would admit no file inspection at all, so
+ * the preset persists the readseek/FFF equivalents as the default Plan tool list.
+ *
+ * Selecting tools explicitly also turns off Plan's managed draft, which needs Pi's
+ * native read/write/edit anyway. `write` and `edit` stay out, so Plan stays read-only.
+ */
+export const planModeToolsDefault: PersistedPresetDefault<string[]> = {
+  id: "plan-mode.defaultPlanTools",
+  value: PLAN_MODE_TOOLS,
+  read: () => {
+    const canonical = planModeRegularFile("pi-plan-mode.json");
+    const file = canonical ?? planModeRegularFile("plan-mode.json");
+    return file === undefined ? undefined : planModeToolNames(readJsonObject(file));
+  },
+  write: (value) => {
+    const canonicalPath = join(getAgentDir(), "pi-plan-mode.json");
+    // Never open an entry that is not a regular file: pi-plan-mode's own open is
+    // O_NOFOLLOW and nonblocking and keeps only regular files, while a plain read or
+    // write of a FIFO would block Pi's startup.
+    if (entryExists(canonicalPath)) {
+      return planModeRegularFile("pi-plan-mode.json") === undefined
+        ? false
+        : mergeJsonObject(canonicalPath, (current) => ({ ...current, defaultPlanTools: value }));
+    }
+    // A regular legacy file is the user's whole settings document; a canonical file
+    // beside it would shadow it, so the preset leaves that case alone.
+    if (planModeRegularFile("plan-mode.json") !== undefined) return false;
+    return mergeJsonObject(canonicalPath, (current) => ({ ...current, defaultPlanTools: value }));
+  },
+};
+
+/** `path` under the agent dir when the entry itself is a regular file; undefined otherwise. */
+function planModeRegularFile(name: string): string | undefined {
+  const path = join(getAgentDir(), name);
+  return lstatSync(path, { throwIfNoEntry: false })?.isFile() === true ? path : undefined;
+}
+
+/** Whether a directory entry exists, without following a symlink (a dangling one counts). */
+function entryExists(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+}
+
+function planModeToolNames(file: JsonObject | undefined): string[] | undefined {
+  const tools = file?.defaultPlanTools;
+  return Array.isArray(tools) ? (tools as string[]) : undefined;
+}
+
 /** Every persisted preset default; smoke derives its fresh and preserve cases from this list. */
 export const PERSISTED_PRESET_DEFAULTS: readonly PersistedPresetDefault[] = [
   subagentsWorkflowsDisabled,
   workflowKeywordTriggerDisabled,
   fffOverrideMode,
   readseekOverrideToolsDefault,
+  planModeToolsDefault,
 ];
 
 /** Applies `preset` unless the user already chose. Read and write failures are non-fatal. */
