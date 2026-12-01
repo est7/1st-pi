@@ -8,15 +8,15 @@
 
 ## 安装
 
-需要 Pi `>=1.1.0`；`@tintinweb/pi-subagents` 0.20 起要求该版本，`pi-btw` 0.7 起要求 `>=0.85.1`。`pi-web-access` 0.44 要求 Node `>=22.19.0`。
+需要 Pi `>=1.1.0`；`@tintinweb/pi-subagents` 0.20 起要求该版本，`pi-btw` 0.7 起要求 `>=0.85.1`。`pi-web-access` 0.44 起要求 Node `>=22.19.0`。
 
-macOS 上 `pi-readseek` 的原生二进制动态链接 Homebrew 库，缺少任意一个时 `read`/`edit`/`write` 会因 dyld 报错失败（0.11 起新增 `ftxui`，0.12.1 起新增 `re2`）：
+macOS 上 `pi-readseek` 的原生二进制动态链接 Homebrew 库，缺少任意一个时 `read`/`edit`/`write` 会因 dyld 报错失败（0.11 起新增 `ftxui`，0.12.1 起新增 `re2`，0.13.11 起新增 `libgit2`）：
 
 ```bash
-brew install abseil fmt ftxui gettext glib openssl@4 re2 vips xxhash
+brew install abseil fmt ftxui gettext glib libgit2 openssl@4 re2 vips xxhash
 ```
 
-preset 的 readseek adapter 会在启动时读取该二进制的 Mach-O load commands，若有 dylib 缺失，就在 session 开始时给出 warning 和对应的 `brew install` 命令（会遵循 `READSEEK_BINARY` 覆盖）。
+preset 的 readseek adapter 会在启动时读取该二进制的 Mach-O load commands，若有 dylib 缺失，就不注册任何 readseek 工具（包括已持久化的 `overrideTools` 接管），`read`/`edit`/`write` 保持 Pi built-ins，并在 session 开始时给出 warning 和对应的 `brew install` 命令；安装后 `/reload` 即恢复（会遵循 `READSEEK_BINARY` 覆盖）。
 
 ### GitHub
 
@@ -137,7 +137,7 @@ Preset 默认开启以下 TUI 增强，session 中持久化的个人选择优先
 | [pi-session-name](https://www.npmjs.com/package/pi-session-name) | 自动生成会话标题并同步终端标题 |
 | [@pi-kaush/pi-tool-call-markers](https://www.npmjs.com/package/@pi-kaush/pi-tool-call-markers) | 紧凑工具调用标记、连续调用分组，以及仅用于显示的相邻 thinking block 合并 |
 | [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) | 多问题、选项预览和自由输入的结构化提问 UI |
-| [@narumitw/pi-goal](https://www.npmjs.com/package/@narumitw/pi-goal) | Session-scoped `/goal` 持续执行与完成/阻塞门禁；可选 experimental ordered-goal queue |
+| [@narumitw/pi-goal](https://www.npmjs.com/package/@narumitw/pi-goal) | Session-scoped `/goal` 持续执行与完成/阻塞门禁 |
 | [@ff-labs/pi-fff](https://www.npmjs.com/package/@ff-labs/pi-fff) | 本地 Rust 模糊文件/内容搜索与 `@` 自动补全；`find`/`grep` 支持 workspace-relative 约束和 workspace 外的绝对路径 |
 | [pi-readseek](https://www.npmjs.com/package/pi-readseek) | Parser-backed code map/search、PDF index/view、definition/reference、syntax check、hashline edit 与 workspace rename；caption/OCR/object detection 只在显式调用对应工具时使用本地已安装模型，不会自动下载；其 edit 可进行带警告的 fuzzy anchor relocation，不等同于严格 stale rejection |
 | [pi-btw](https://www.npmjs.com/package/pi-btw) | 不污染主上下文的并行 `/btw` 旁路对话 |
@@ -184,7 +184,7 @@ Tool Call Markers 默认分组相邻调用并折叠工具详情；可用 `PI_TOO
 | pi-subagents `workflowsEnabled` | `false` | `~/.pi/agent/subagents.json` | 全局或项目 `subagents.json` 中的 `true`/`false` |
 | Workflow `keywordTriggerEnabled` | `false` | workflow 全局 `settings.json` | 全局或项目 workflow 设置中的 `true`/`false` |
 
-- readseek：仅当原生二进制的 dylib 齐全时才写入默认值，否则 `read/edit/write` 保持 Pi built-ins，并提示 `brew install`。要保留 built-ins，设置 `"readseek": { "overrideTools": [] }`；`grep` 不应加入该数组，它由 FFF 接管
+- readseek：仅当原生二进制的 dylib 齐全时才写入默认值并注册 readseek；否则即使已有 `overrideTools` 设置也不接管，`read/edit/write` 保持 Pi built-ins，并提示 `brew install`，设置文件原样保留。要保留 built-ins，设置 `"readseek": { "overrideTools": [] }`；`grep` 不应加入该数组，它由 FFF 接管
 - pi-subagents：关闭其 `SubagentWorkflow`，避免每次启动出现 workflow 冲突 warning（见 [tintinweb/pi-subagents#283](https://github.com/tintinweb/pi-subagents/issues/283)）；设为 `true` 可强制两套 workflow 并存，不推荐
 - Workflow 关键词触发关闭不影响 `/workflows` 及已保存 workflow 的 slash commands
 - 修改上述配置后运行 `/reload`
@@ -206,6 +206,7 @@ Tool Call Markers 默认分组相邻调用并折叠工具详情；可用 `PI_TOO
 - `PERSISTED_PRESET_DEFAULTS` 中每个默认值：全新安装时写入并生效（`read/edit/write` 归 readseek，`grep/find` 归 FFF）；已有显式值（全局、项目级、`PI_FFF_MODE`）时不覆盖、不写全局文件，且显式选择真正生效；同文件其他字段保留；格式损坏的配置文件原样不动
 - `pi-tasks` 与 `pi-subagents` 的 RPC 协议版本匹配
 - readseek 在临时文件上执行 read → anchored edit → write，以及 macOS dylib 检测与 `otool -L` 一致
+- 升级后 readseek 二进制缺 dylib、且已持久化 `overrideTools` 时，readseek 不注册任何工具，built-in `read` 仍可用，设置文件不被改写
 - 工具、命令集合及每个工具的 owner（`owners`）与 `scripts/smoke-surface.json` 快照一致，该快照是 tool ownership 的权威记录；有意变更时用 `npm run smoke -- --update` 更新快照，并在 diff 中审阅
 
 ## 发布
