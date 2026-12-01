@@ -7,7 +7,7 @@
 // Each scenario runs in its own child process because several packages cache
 // config paths at module scope.
 import { spawnSync, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -194,6 +194,28 @@ const scenarios = {
     const target = join(process.env.HOME, "dotfiles-plan-mode.json");
     const after = readFileSync(target, "utf8");
     return { failures: after === `${JSON.stringify(LINKED_PLAN_MODE, null, 2)}\n` ? [] : [`symlink target rewritten: ${after}`] };
+  },
+
+  // A nonregular Plan settings entry must never be opened: pi-plan-mode's own open is
+  // O_NOFOLLOW + nonblocking and keeps only regular files, so such an entry is inert.
+  // A FIFO (or a symlink to one) blocks any plain read or write of it forever.
+  async planModeNonRegular({ cwd }) {
+    const agentDir = process.env.PI_CODING_AGENT_DIR;
+    const fifo = join(process.env.HOME, "fifo-settings"); // created by the setup
+    const before = lstatSync(fifo);
+    const linkBefore = lstatSync(join(agentDir, "pi-plan-mode.json"));
+    const started = Date.now();
+    await startPlan(cwd);
+    const elapsed = Date.now() - started;
+    const failures = [];
+    const after = lstatSync(fifo);
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) failures.push("the FIFO was written during startup");
+    // The symlink must survive as the same link: a replaced entry means the preset wrote through it.
+    const link = lstatSync(join(agentDir, "pi-plan-mode.json"));
+    if (!link.isSymbolicLink() || link.ino !== linkBefore.ino) failures.push("the symlinked settings entry was replaced");
+    if (existsSync(join(agentDir, "plan-mode.json"))) failures.push("a legacy plan-mode.json appeared beside the symlink");
+    if (elapsed > STARTUP_DEADLINE_MS) failures.push(`startup took ${elapsed}ms; a nonregular settings read blocked it`);
+    return { failures };
   },
 
   // An explicit project-level choice must stop the preset from writing globally.
@@ -385,6 +407,8 @@ const EXPLICIT = {
 const MALFORMED = "{ not json\n";
 // No defaultPlanTools: the preset would have something to add, and must not.
 const LEGACY_PLAN_MODE = { thinkingLevel: "low", keep: "me" };
+/** A scenario whose startup exceeds this stalled on a blocking read (the child times out at 180s). */
+const STARTUP_DEADLINE_MS = 60_000;
 const LINKED_PLAN_MODE = { thinkingLevel: "low", keep: "me" };
 
 // Setups receive the scenario's isolated agent dir, project cwd, and HOME, and
@@ -409,6 +433,12 @@ const setups = {
   tui: () => {},
   planMode: () => {},
   planModeLegacy: (agentDir) => writeJson(join(agentDir, "plan-mode.json"), LEGACY_PLAN_MODE),
+  // The Plan settings entry is a symlink to an inert FIFO; nothing may open it.
+  planModeNonRegular: (agentDir, _cwd, home) => {
+    const fifo = join(home, "fifo-settings");
+    execFileSync("mkfifo", [fifo]);
+    symlinkSync(fifo, join(agentDir, "pi-plan-mode.json"));
+  },
   planModeSymlink: (agentDir, _cwd, home) => {
     const target = join(home, "dotfiles-plan-mode.json");
     writeJson(target, LINKED_PLAN_MODE);

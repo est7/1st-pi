@@ -132,24 +132,31 @@ export const planModeToolsDefault: PersistedPresetDefault<string[]> = {
   id: "plan-mode.defaultPlanTools",
   value: PLAN_MODE_TOOLS,
   read: () => {
-    const { canonical, legacy } = planModeSettingsPaths();
-    return planModeToolNames(readJsonObject(entryExists(canonical) || !entryExists(legacy) ? canonical : legacy));
+    const canonical = planModeRegularFile("pi-plan-mode.json");
+    const file = canonical ?? planModeRegularFile("plan-mode.json");
+    return file === undefined ? undefined : planModeToolNames(readJsonObject(file));
   },
   write: (value) => {
-    const { canonical, legacy } = planModeSettingsPaths();
-    // A lone legacy file is the user's whole settings document; a canonical file
-    // beside it would shadow it, so the preset leaves both alone.
-    if (!entryExists(canonical) && entryExists(legacy)) return false;
-    // pi-plan-mode opens its settings with O_NOFOLLOW and ignores anything but a
-    // regular file; writing through a link would edit the target and still not count.
-    if (entryExists(canonical) && !lstatSync(canonical).isFile()) return false;
-    return mergeJsonObject(canonical, (current) => ({ ...current, defaultPlanTools: value }));
+    const canonicalPath = join(getAgentDir(), "pi-plan-mode.json");
+    // Never open an entry that is not a regular file: pi-plan-mode's own open is
+    // O_NOFOLLOW and nonblocking and keeps only regular files, while a plain read or
+    // write of a FIFO would block Pi's startup.
+    if (entryExists(canonicalPath)) {
+      return planModeRegularFile("pi-plan-mode.json") === undefined
+        ? false
+        : mergeJsonObject(canonicalPath, (current) => ({ ...current, defaultPlanTools: value }));
+    }
+    // A regular legacy file is the user's whole settings document; a canonical file
+    // beside it would shadow it, so the preset leaves that case alone.
+    if (planModeRegularFile("plan-mode.json") !== undefined) return false;
+    return mergeJsonObject(canonicalPath, (current) => ({ ...current, defaultPlanTools: value }));
   },
 };
 
-/** pi-plan-mode reads `<agentDir>/pi-plan-mode.json`, or the legacy `plan-mode.json` while only that exists. */
-function planModeSettingsPaths(): { canonical: string; legacy: string } {
-  return { canonical: join(getAgentDir(), "pi-plan-mode.json"), legacy: join(getAgentDir(), "plan-mode.json") };
+/** `path` under the agent dir when the entry itself is a regular file; undefined otherwise. */
+function planModeRegularFile(name: string): string | undefined {
+  const path = join(getAgentDir(), name);
+  return lstatSync(path, { throwIfNoEntry: false })?.isFile() === true ? path : undefined;
 }
 
 /** Whether a directory entry exists, without following a symlink (a dangling one counts). */
