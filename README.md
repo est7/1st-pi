@@ -127,6 +127,26 @@ Preset 默认开启以下 TUI 增强，session 中持久化的个人选择优先
 /builtin-header
 ```
 
+## Agent Post（手动启用）
+
+Agent Post 扩展适用于 Pi 1.7.0 和提供 MCP Events 的 `ap`。通过 `-e` 单独加载扩展，
+并将 `ap` 放进 `PATH`，使 Pi 的 Bash 工具可以执行 `ap read`。
+扩展默认从 `PATH` 启动 `ap mcp`，也可以通过 `AP_BIN` 指定可执行文件。
+
+```bash
+pi -e /absolute/path/to/1st-pi/extensions/agent-post/index.ts
+```
+
+扩展接收当前 Pi 会话的 `wake` 事件。空闲时它会发起一轮推理，运行中它会把提示排入这一轮的
+steering 队列。`ap read` 负责读取和确认消息。扩展把重放游标保存在 Pi 会话中，恢复会话后
+从该游标继续，并查询 `ap status` 以处理已有的未读消息。
+
+在源码目录运行 `npm ci` 后，可以用两个隔离的 Pi 进程复验。
+
+```bash
+AP_BIN=/absolute/path/to/ap npm run e2e:agent-post
+```
+
 ## 内置依赖
 
 | 包 | 功能 |
