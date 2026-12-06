@@ -56,7 +56,8 @@
     "check:outdated": "node scripts/check-outdated.mjs",
     "smoke": "node scripts/smoke.mjs",
     "prepack": "npm run check:resources",
-    "pack:dry-run": "npm pack --dry-run --json"
+    "pack:dry-run": "npm pack --dry-run --json",
+    "e2e:agent-post": "node scripts/e2e-agent-post.mjs"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": ">=1.4.0",
