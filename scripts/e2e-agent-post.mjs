@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawn, execFile } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join, resolve } from "node:path";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { delimiter, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,7 @@ const subscriptionKey = "io.modelcontextprotocol/subscriptionId";
 const cursorType = "agent-post-wake-cursor";
 const root = mkdtempSync("/tmp/pi-ap-e2e-");
 const hold = join(root, "hold-wake");
+const holdStatus = join(root, "hold-status");
 const children = new Set();
 const samples = [];
 const scenarios = [];
@@ -106,6 +107,7 @@ function createPi(name, { enabled = true, file, fresh = false } = {}) {
   if (fresh) args.push("--session-dir", join(agentDir, "fresh"));
   const pi = start(join(repo, "node_modules/.bin/pi"), args, {
     ...storedEnv, AP_BIN: join(paths, "ap"), E2E_REAL_AP: binary, E2E_WIRE: wirePath, E2E_HOLD_WAKE: hold,
+    E2E_HOLD_STATUS: holdStatus,
   });
   let commandId = 0;
   return Object.assign(pi, {
@@ -229,7 +231,7 @@ function report() {
     : "No reconnect completed in this run.";
   const lines = ["# Agent Post end-to-end evidence", "", `Run at ${new Date().toISOString()} with ${process.platform}/${process.arch}.`,
     `Pi ${piVersion}. Goal 05 release binary SHA-256 \`${createHash("sha256").update(readFileSync(binary)).digest("hex")}\`.`, "",
-    "Two Pi RPC processes sent real inference requests to a deterministic HTTP endpoint on loopback. The endpoint returned Bash tool calls. The stdio fixture recorded frames exchanged with the real `ap mcp` child. It held one selected wake per replay or switch test to make the ordering reproducible.", "",
+    "Two Pi RPC processes sent real inference requests to a deterministic HTTP endpoint on loopback. The endpoint returned Bash tool calls. The stdio fixture recorded frames exchanged with the real `ap mcp` child. It delayed selected wake frames and one CLI response to reproduce specific event orderings.", "",
     "Run `AP_BIN=/absolute/path/to/ap npm run e2e:agent-post`. Set `AGENT_POST_E2E_REPORT` to save the wire and evidence from that run.", "",
     "## Disconnect to active", "", "The timer starts when the driver commands disconnect and ends when the relay records the next correlated `active`. Resume and switch timings include Pi's RPC session replacement. Restart includes killing the daemon and the relay reconnect delay.", "",
     `${values.length} successful samples in ${samples.length} attempts. ${samples.length - values.length} failed attempts. ${distribution}`, "",
@@ -247,6 +249,12 @@ function report() {
 
 let piVersion;
 try {
+  const manifest = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
+  const optInDirectory = join(repo, "extensions/agent-post");
+  assert(manifest.pi.extensions.every((entry) => {
+    const path = resolve(repo, entry);
+    return path !== optInDirectory && !path.startsWith(`${optInDirectory}${sep}`);
+  }), "Agent Post must remain outside the preset default extension inventory");
   const configured = process.env.AP_BIN || "ap";
   const candidates = configured.includes("/") ? [resolve(configured)]
     : process.env.PATH.split(delimiter).map((directory) => resolve(directory, configured));
@@ -396,7 +404,7 @@ try {
     bobAddress = (await prompt(bob, "ap join proof", (r) => r.ok && r.data.address)).data.address;
     assert(b.sessionFile && existsSync(b.sessionFile));
     assert.equal(savedCursor(b), undefined);
-    assert.equal(streamFor(b.sessionId, from), undefined, "omitting -e leaves the preset inert");
+    assert.equal(streamFor(b.sessionId, from), undefined, "the cold-start session must have no previous subscription");
     assert.deepEqual(await bob.stop(), { code: 0, signal: null });
     const sent = await post("cold-only");
     assert.equal(await bobUnread(), 1);
@@ -409,6 +417,34 @@ try {
     assert.equal(onStream(stream, occurrence), undefined, "cold start must wake from unread reconciliation");
     assert.equal(await bobUnread(), 0);
     return { pendingCount: 1, streamCursor: null, delivered: received };
+  });
+  await scenario("A wake arrives after the reconciliation snapshot", async (from) => {
+    writeFileSync(holdStatus, "");
+    const snapshot = `${holdStatus}.json`;
+    let sent, event, bobFrom;
+    try {
+      await bob.call("new_session");
+      b = await currentState(bob);
+      const { stream } = await activeFor(b.sessionId, from);
+      const status = await waitFor("real status returned before the mention",
+        () => existsSync(snapshot) && JSON.parse(readFileSync(snapshot, "utf8")));
+      assert.equal(status.meta.unread_known, true);
+      assert.equal(status.meta.unread, 0);
+      bobAddress = (await prompt(bob, "ap join proof", (r) => r.ok && r.data.address)).data.address;
+      bobFrom = bob.frames.length;
+      sent = await post("after-unread-snapshot");
+      event = await waitFor("wake reached the open stream while the snapshot was held", () => onStream(stream, occurrence));
+      assertOpaqueWake(event);
+      // Let the separate Pi process drain the MCP pipe before unblocking CLI stdout.
+      await delay(100);
+      assert.equal(bob.frames.slice(bobFrom).some((entry) => entry.type === "agent_start"), false);
+    } finally {
+      unlinkSync(holdStatus);
+    }
+    const received = await bobWake(bobFrom, "after-unread-snapshot");
+    assert.equal(received.item.id, sent.id);
+    assert.equal(await bobUnread(), 0);
+    return { snapshotUnread: 0, event: event.frame.params.eventId, delivered: received };
   });
   await scenario("Both Pi processes cancel their current streams on shutdown", async () => {
     const activeStreams = [a, b].map(({ sessionId }) => wire().findLast(({ frame }) =>

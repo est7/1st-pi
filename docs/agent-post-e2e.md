@@ -1,9 +1,9 @@
 # Agent Post end-to-end evidence
 
-Run at 2026-12-06T15:47:58.703Z with darwin/arm64.
+Run at 2026-12-06T16:01:53.640Z with darwin/arm64.
 Pi 1.7.0. Goal 05 release binary SHA-256 `c8cfd053f376f6531c9ed939f7966199752e94848aabb460088dd9bd6ecc560f`.
 
-Two Pi RPC processes sent real inference requests to a deterministic HTTP endpoint on loopback. The endpoint returned Bash tool calls. The stdio fixture recorded frames exchanged with the real `ap mcp` child. It held one selected wake per replay or switch test to make the ordering reproducible.
+Two Pi RPC processes sent real inference requests to a deterministic HTTP endpoint on loopback. The endpoint returned Bash tool calls. The stdio fixture recorded frames exchanged with the real `ap mcp` child. It delayed selected wake frames and one CLI response to reproduce specific event orderings.
 
 Run `AP_BIN=/absolute/path/to/ap npm run e2e:agent-post`. Set `AGENT_POST_E2E_REPORT` to save the wire and evidence from that run.
 
@@ -11,13 +11,13 @@ Run `AP_BIN=/absolute/path/to/ap npm run e2e:agent-post`. Set `AGENT_POST_E2E_RE
 
 The timer starts when the driver commands disconnect and ends when the relay records the next correlated `active`. Resume and switch timings include Pi's RPC session replacement. Restart includes killing the daemon and the relay reconnect delay.
 
-3 successful samples in 3 attempts. 0 failed attempts. Observed minimum, median and maximum were 82, 85 and 339 ms.
+3 successful samples in 3 attempts. 0 failed attempts. Observed minimum, median and maximum were 85, 86 and 342 ms.
 
 | Scenario | Milliseconds | Failure |
 | --- | ---: | --- |
-| B → new unrelated session in B process | 85 | — |
-| unrelated session → resume B | 82 | — |
-| daemon SIGKILL and automatic relay reconnect | 339 | — |
+| B → new unrelated session in B process | 86 | — |
+| unrelated session → resume B | 85 | — |
+| daemon SIGKILL and automatic relay reconnect | 342 | — |
 
 These local samples use the default 10 s departure grace. The scenarios have different recovery costs. The daemon case includes the initial 250 ms client reconnect delay. Production tail latency remains unmeasured.
 
@@ -30,29 +30,29 @@ These local samples use the default 10 s departure grace. The scenarios have dif
 ```json
 {
   "piProcesses": [
-    51146,
-    51147
+    39831,
+    39832
   ],
-  "a": "01a24c0a-2c3e-77fa-8232-e320233b9a0d",
-  "b": "01a24c0a-2c3e-72b2-a52d-57c3fe35a24f",
-  "aliceAddress": "pi-j1xh",
-  "bobAddress": "pi-c1ct"
+  "a": "01a24c16-e7d5-700e-badb-9251fb1bd78f",
+  "b": "01a24c16-e7d5-7241-b6e3-b54a99f608f0",
+  "aliceAddress": "pi-5col",
+  "bobAddress": "pi-f4fo"
 }
 ```
 
 ```jsonl
-{"relay":51185,"at":1796572065326,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
-{"relay":51185,"at":1796572065327,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
-{"relay":51186,"at":1796572065328,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
-{"relay":51185,"at":1796572065328,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51185,"at":1796572065328,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
-{"relay":51185,"at":1796572065328,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c0a-2c3e-72b2-a52d-57c3fe35a24f"},"cursor":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51185,"at":1796572065332,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAAAAAAAAAAAANXDr7XJaQ9-I_dNRBTcVc-itqFUzdryvh04QQ9YtAj1","heartbeatMs":30000,"truncated":false}}}
-{"relay":51186,"at":1796572065333,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
-{"relay":51186,"at":1796572065333,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51186,"at":1796572065333,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
-{"relay":51186,"at":1796572065333,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c0a-2c3e-77fa-8232-e320233b9a0d"},"cursor":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51186,"at":1796572065337,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAEAAAAAAAAAAqAjO85YCBZrYKtRfPvwsheCkxtgCRkISECZuD_nVitO","heartbeatMs":30000,"truncated":false}}}
+{"relay":39874,"at":1796572899673,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
+{"relay":39873,"at":1796572899674,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
+{"relay":39874,"at":1796572899674,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
+{"relay":39873,"at":1796572899675,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
+{"relay":39874,"at":1796572899675,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":39874,"at":1796572899675,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
+{"relay":39873,"at":1796572899675,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":39874,"at":1796572899675,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c16-e7d5-7241-b6e3-b54a99f608f0"},"cursor":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":39873,"at":1796572899675,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
+{"relay":39873,"at":1796572899675,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c16-e7d5-700e-badb-9251fb1bd78f"},"cursor":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":39874,"at":1796572899680,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAAAAAAAAAAAAKahGC_kuwNmxTXN2aWJAFuATUfnKz-uMPc860CLmJ2i","heartbeatMs":30000,"truncated":false}}}
+{"relay":39873,"at":1796572899684,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAEAAAAAAAAAAl7aynizrlf4-k9lZ0VCq1Hd5AfZJaKeIJ-YOaI4iBsb","heartbeatMs":30000,"truncated":false}}}
 ```
 
 ### Idle wake and no turn in the unrelated Pi
@@ -64,12 +64,12 @@ These local samples use the default 10 s departure grace. The scenarios have dif
     "request": 5,
     "toolCall": "call_5",
     "item": {
-      "at": 1796572065694,
-      "author": "pi-j1xh",
+      "at": 1796572900044,
+      "author": "pi-5col",
       "body": "```text\nidle-only\n```",
-      "id": "5fcbb890-033f-4709-aefa-330a9aee4297",
+      "id": "9076f5e8-9f1d-4f1b-a805-7270aa58e0d2",
       "mentions": [
-        "pi-c1ct"
+        "pi-f4fo"
       ],
       "ordinal": 1,
       "reply_to": null,
@@ -84,7 +84,7 @@ These local samples use the default 10 s departure grace. The scenarios have dif
 ```
 
 ```jsonl
-{"relay":51185,"at":1796572065698,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAUAAAAAAAAAAc41jDs9xDzmKS2xwXCo063_vdkmJpw99Dif-WPlYUPY","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAUAAAAAAAAAAWRg7e4rqHkj4wfephCrB1hNucnflnPt8izEX1kOHLjP","name":"wake","timestamp":"2026-12-06T15:47:45.694Z"}}}
+{"relay":39874,"at":1796572900050,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAUAAAAAAAAAAbWRZR3FZFvLoLtrVFrX9nBOF4ByckabEsDYTSuZscg2","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAUAAAAAAAAAAQhrDKulUEO3pkCdPnf7K1fIQ5CxzNIefp0FCxToVwKW","name":"wake","timestamp":"2026-12-06T16:01:40.044Z"}}}
 ```
 
 ### Busy steer through the in-flight Pi tool loop
@@ -98,12 +98,12 @@ These local samples use the default 10 s departure grace. The scenarios have dif
     "request": 11,
     "toolCall": "call_11",
     "item": {
-      "at": 1796572066062,
-      "author": "pi-j1xh",
+      "at": 1796572900405,
+      "author": "pi-5col",
       "body": "```text\nbusy-only\n```",
-      "id": "e6c75754-fd50-4057-8390-1315d9032488",
+      "id": "daef6434-4344-4bc9-8624-708e2cd8c820",
       "mentions": [
-        "pi-c1ct"
+        "pi-f4fo"
       ],
       "ordinal": 1,
       "reply_to": null,
@@ -117,7 +117,7 @@ These local samples use the default 10 s departure grace. The scenarios have dif
 ```
 
 ```jsonl
-{"relay":51185,"at":1796572066066,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAcAAAAAAAAAAWAilDJCGfi23KFhxjqmx5UUmBrMhyyIV4KwawVtBJUL","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAcAAAAAAAAAAUBAKIRqybkU789LhXNDWoSxIDFV0XcJcVVkjp5up822","name":"wake","timestamp":"2026-12-06T15:47:46.062Z"}}}
+{"relay":39874,"at":1796572900408,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAcAAAAAAAAAASyK-KVIJlzd7q8rRm9mzMuB9QiDsBH2RNCOVGRHlOaO","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAcAAAAAAAAAATh83b2SJkK98m0LMEapb3RL5oUUShEDrvQc_Y3ColFq","name":"wake","timestamp":"2026-12-06T16:01:40.405Z"}}}
 ```
 
 ### Session switch fences an old wake and resume replays it
@@ -127,18 +127,18 @@ These local samples use the default 10 s departure grace. The scenarios have dif
   "oldSubscription": 3,
   "newSubscription": 3,
   "pendingDuringSwitch": 2,
-  "lateEvent": "AAAAAAAAAAkAAAAAAAAAAaqL1ObtYrLUuGf2WtHNhkAt4i5DzeewHvSJ-wygkiBX",
-  "replayedEvent": "AAAAAAAAAAkAAAAAAAAAAaqL1ObtYrLUuGf2WtHNhkAt4i5DzeewHvSJ-wygkiBX",
+  "lateEvent": "AAAAAAAAAAkAAAAAAAAAAc70TcVWdIrM9MGfQlkeuj1wWLgpEwwIBzupeUEalwTq",
+  "replayedEvent": "AAAAAAAAAAkAAAAAAAAAAc70TcVWdIrM9MGfQlkeuj1wWLgpEwwIBzupeUEalwTq",
   "delivered": {
     "request": 17,
     "toolCall": "call_17",
     "item": {
-      "at": 1796572066280,
-      "author": "pi-j1xh",
+      "at": 1796572900624,
+      "author": "pi-5col",
       "body": "```text\nresume-only\n```",
-      "id": "7f8017b3-6d7d-4266-becd-f8b99dbdf77b",
+      "id": "2ad07d17-d5ad-4fa5-acbc-43bdac6552d2",
       "mentions": [
-        "pi-c1ct"
+        "pi-f4fo"
       ],
       "ordinal": 1,
       "reply_to": null,
@@ -152,24 +152,24 @@ These local samples use the default 10 s departure grace. The scenarios have dif
 ```
 
 ```jsonl
-{"relay":51185,"at":1796572066284,"direction":"held","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAkAAAAAAAAAAXVwlYWZxYeQE-wZfLEw6nqnYUDzH4Yhd8yRHWg9ptra","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAkAAAAAAAAAAaqL1ObtYrLUuGf2WtHNhkAt4i5DzeewHvSJ-wygkiBX","name":"wake","timestamp":"2026-12-06T15:47:46.280Z"}}}
-{"relay":51185,"at":1796572066312,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
-{"relay":51185,"at":1796572066312,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAkAAAAAAAAAAXVwlYWZxYeQE-wZfLEw6nqnYUDzH4Yhd8yRHWg9ptra","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAkAAAAAAAAAAaqL1ObtYrLUuGf2WtHNhkAt4i5DzeewHvSJ-wygkiBX","name":"wake","timestamp":"2026-12-06T15:47:46.280Z"}}}
-{"relay":51448,"at":1796572066390,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
-{"relay":51448,"at":1796572066391,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
-{"relay":51448,"at":1796572066391,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51448,"at":1796572066391,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
-{"relay":51448,"at":1796572066391,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c0a-3207-72b2-a52d-57c56c94578a"},"cursor":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51448,"at":1796572066396,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAoAAAAAAAAAAW5IjKCvCzn7itP7eEbNCMf-aZ9IfXMpYw74MUNvFEwi","heartbeatMs":30000,"truncated":false}}}
-{"relay":51448,"at":1796572066714,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
-{"relay":51523,"at":1796572066789,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
-{"relay":51523,"at":1796572066790,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
-{"relay":51523,"at":1796572066790,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51523,"at":1796572066790,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
-{"relay":51523,"at":1796572066790,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c0a-2c3e-72b2-a52d-57c3fe35a24f"},"cursor":"AAAAAAAAAAcAAAAAAAAAAWAilDJCGfi23KFhxjqmx5UUmBrMhyyIV4KwawVtBJUL","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51523,"at":1796572066795,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAcAAAAAAAAAAWAilDJCGfi23KFhxjqmx5UUmBrMhyyIV4KwawVtBJUL","heartbeatMs":30000,"truncated":false}}}
-{"relay":51523,"at":1796572066795,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAkAAAAAAAAAAXVwlYWZxYeQE-wZfLEw6nqnYUDzH4Yhd8yRHWg9ptra","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAkAAAAAAAAAAaqL1ObtYrLUuGf2WtHNhkAt4i5DzeewHvSJ-wygkiBX","name":"wake","timestamp":"2026-12-06T15:47:46.280Z"}}}
-{"relay":51523,"at":1796572066795,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAwAAAAAAAAAASS1PZlgqh2SRvuG-BxxXdB3pfhxrKGVU-AXRVUX0jf2","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAwAAAAAAAAAARkE_D3ni561E3XJBdLc29yxY0-vBdsBwuW7iNwBAiTE","name":"wake","timestamp":"2026-12-06T15:47:46.478Z"}}}
+{"relay":39874,"at":1796572900629,"direction":"held","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAkAAAAAAAAAAQTVr3hGVK0KyLr6_3gOFV4EXXKJK49CFbyL_cxzmj-8","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAkAAAAAAAAAAc70TcVWdIrM9MGfQlkeuj1wWLgpEwwIBzupeUEalwTq","name":"wake","timestamp":"2026-12-06T16:01:40.624Z"}}}
+{"relay":39874,"at":1796572900651,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
+{"relay":39874,"at":1796572900651,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAkAAAAAAAAAAQTVr3hGVK0KyLr6_3gOFV4EXXKJK49CFbyL_cxzmj-8","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAkAAAAAAAAAAc70TcVWdIrM9MGfQlkeuj1wWLgpEwwIBzupeUEalwTq","name":"wake","timestamp":"2026-12-06T16:01:40.624Z"}}}
+{"relay":40155,"at":1796572900730,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
+{"relay":40155,"at":1796572900732,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
+{"relay":40155,"at":1796572900732,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":40155,"at":1796572900732,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
+{"relay":40155,"at":1796572900732,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c16-ed2a-7241-b6e3-b54c4b6a5bb8"},"cursor":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":40155,"at":1796572900736,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAoAAAAAAAAAATAFMUwSV_GqBPAuHzNaD6Kk8q2ylEXzJ9HlLzElhXi4","heartbeatMs":30000,"truncated":false}}}
+{"relay":40155,"at":1796572901061,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
+{"relay":40240,"at":1796572901139,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
+{"relay":40240,"at":1796572901140,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
+{"relay":40240,"at":1796572901141,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":40240,"at":1796572901141,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
+{"relay":40240,"at":1796572901141,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c16-e7d5-7241-b6e3-b54a99f608f0"},"cursor":"AAAAAAAAAAcAAAAAAAAAASyK-KVIJlzd7q8rRm9mzMuB9QiDsBH2RNCOVGRHlOaO","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":40240,"at":1796572901145,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAcAAAAAAAAAASyK-KVIJlzd7q8rRm9mzMuB9QiDsBH2RNCOVGRHlOaO","heartbeatMs":30000,"truncated":false}}}
+{"relay":40240,"at":1796572901145,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAkAAAAAAAAAAQTVr3hGVK0KyLr6_3gOFV4EXXKJK49CFbyL_cxzmj-8","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAkAAAAAAAAAAc70TcVWdIrM9MGfQlkeuj1wWLgpEwwIBzupeUEalwTq","name":"wake","timestamp":"2026-12-06T16:01:40.624Z"}}}
+{"relay":40240,"at":1796572901146,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAwAAAAAAAAAAWR2Qr6SvIxOEM6iHE21kwAXdUGCRxPIXHSOKZ0_wBPH","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAAAwAAAAAAAAAAXofs3YShq6fFj2m0k67O8vFmDW73RGPDW5LZ1gS3aIG","name":"wake","timestamp":"2026-12-06T16:01:40.815Z"}}}
 ```
 
 ### Daemon crash and restart replay a committed wake
@@ -177,17 +177,17 @@ These local samples use the default 10 s departure grace. The scenarios have dif
 ```json
 {
   "signal": "SIGKILL",
-  "replayedEvent": "AAAAAAAAABAAAAAAAAAAARWBZou7mQS5KfGCTd_DkJKwIljzij_oL-CTCkPHavj-",
+  "replayedEvent": "AAAAAAAAABAAAAAAAAAAATVfNzWF7baiBkAjkpET7wa_GaU9AFnaCVfdkB24rJGL",
   "delivered": {
     "request": 21,
     "toolCall": "call_21",
     "item": {
-      "at": 1796572067032,
-      "author": "pi-j1xh",
+      "at": 1796572901394,
+      "author": "pi-5col",
       "body": "```text\nrestart-only\n```",
-      "id": "a9c44060-2f25-4d6b-8d08-96f1ff88ac20",
+      "id": "059e1a45-e9b0-4a72-b09f-698be2edcfb7",
       "mentions": [
-        "pi-c1ct"
+        "pi-f4fo"
       ],
       "ordinal": 1,
       "reply_to": null,
@@ -201,38 +201,38 @@ These local samples use the default 10 s departure grace. The scenarios have dif
 ```
 
 ```jsonl
-{"relay":51523,"at":1796572067037,"direction":"held","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABAAAAAAAAAAARyX_Jfsd9urUHO5r4wPnamTXkbSihUTpGrv_ZpWUjy9","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAABAAAAAAAAAAARWBZou7mQS5KfGCTd_DkJKwIljzij_oL-CTCkPHavj-","name":"wake","timestamp":"2026-12-06T15:47:47.032Z"}}}
-{"relay":51628,"at":1796572067383,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
-{"relay":51629,"at":1796572067384,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
-{"relay":51628,"at":1796572067396,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
-{"relay":51629,"at":1796572067396,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
-{"relay":51628,"at":1796572067396,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51629,"at":1796572067396,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51628,"at":1796572067396,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
-{"relay":51629,"at":1796572067396,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
-{"relay":51628,"at":1796572067396,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c0a-2c3e-72b2-a52d-57c3fe35a24f"},"cursor":"AAAAAAAAAAwAAAAAAAAAASS1PZlgqh2SRvuG-BxxXdB3pfhxrKGVU-AXRVUX0jf2","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51629,"at":1796572067396,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c0a-2c3e-77fa-8232-e320233b9a0d"},"cursor":"AAAAAAAAAAEAAAAAAAAAAqAjO85YCBZrYKtRfPvwsheCkxtgCRkISECZuD_nVitO","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":51628,"at":1796572067400,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAwAAAAAAAAAASS1PZlgqh2SRvuG-BxxXdB3pfhxrKGVU-AXRVUX0jf2","heartbeatMs":30000,"truncated":false}}}
-{"relay":51628,"at":1796572067400,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABAAAAAAAAAAARyX_Jfsd9urUHO5r4wPnamTXkbSihUTpGrv_ZpWUjy9","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAABAAAAAAAAAAARWBZou7mQS5KfGCTd_DkJKwIljzij_oL-CTCkPHavj-","name":"wake","timestamp":"2026-12-06T15:47:47.032Z"}}}
-{"relay":51629,"at":1796572067404,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAEAAAAAAAAAAqAjO85YCBZrYKtRfPvwsheCkxtgCRkISECZuD_nVitO","heartbeatMs":30000,"truncated":false}}}
+{"relay":40240,"at":1796572901398,"direction":"held","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABAAAAAAAAAAAZWfsyGk_FxFXvBU91YbyPJIMix0-E0RpUnlWvi2FcCP","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAABAAAAAAAAAAATVfNzWF7baiBkAjkpET7wa_GaU9AFnaCVfdkB24rJGL","name":"wake","timestamp":"2026-12-06T16:01:41.394Z"}}}
+{"relay":40370,"at":1796572901747,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
+{"relay":40371,"at":1796572901747,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
+{"relay":40370,"at":1796572901760,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
+{"relay":40370,"at":1796572901760,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":40370,"at":1796572901760,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
+{"relay":40370,"at":1796572901761,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c16-e7d5-7241-b6e3-b54a99f608f0"},"cursor":"AAAAAAAAAAwAAAAAAAAAAWR2Qr6SvIxOEM6iHE21kwAXdUGCRxPIXHSOKZ0_wBPH","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":40371,"at":1796572901761,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
+{"relay":40371,"at":1796572901761,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":40370,"at":1796572901765,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAwAAAAAAAAAAWR2Qr6SvIxOEM6iHE21kwAXdUGCRxPIXHSOKZ0_wBPH","heartbeatMs":30000,"truncated":false}}}
+{"relay":40371,"at":1796572901765,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
+{"relay":40370,"at":1796572901765,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABAAAAAAAAAAAZWfsyGk_FxFXvBU91YbyPJIMix0-E0RpUnlWvi2FcCP","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAABAAAAAAAAAAATVfNzWF7baiBkAjkpET7wa_GaU9AFnaCVfdkB24rJGL","name":"wake","timestamp":"2026-12-06T16:01:41.394Z"}}}
+{"relay":40371,"at":1796572901765,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c16-e7d5-700e-badb-9251fb1bd78f"},"cursor":"AAAAAAAAAAEAAAAAAAAAAl7aynizrlf4-k9lZ0VCq1Hd5AfZJaKeIJ-YOaI4iBsb","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":40371,"at":1796572901770,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAAEAAAAAAAAAAl7aynizrlf4-k9lZ0VCq1Hd5AfZJaKeIJ-YOaI4iBsb","heartbeatMs":30000,"truncated":false}}}
 ```
 
 ### Departure wakes the unfetched post's author
 
 ```json
 {
-  "unfetched": "98865526-f84e-47ee-9f70-902a3f627e42",
-  "noticeAfterMs": 10118,
+  "unfetched": "5eecc34e-935b-4f03-ab18-d6b60f5981d0",
+  "noticeAfterMs": 10138,
   "delivered": {
     "request": 25,
     "toolCall": "call_25",
     "item": {
-      "at": 1796572077675,
+      "at": 1796572912058,
       "author": "system",
-      "body": "```text\n@pi-c1ct disconnected.\n```",
-      "id": "694a44c1-31f3-483e-a8f3-8249055751bf",
+      "body": "```text\n@pi-f4fo disconnected.\n```",
+      "id": "38312da2-ae81-437b-96da-0f53905ebf46",
       "mentions": [
-        "pi-j1xh"
+        "pi-5col"
       ],
       "ordinal": 1,
       "reply_to": null,
@@ -246,10 +246,10 @@ These local samples use the default 10 s departure grace. The scenarios have dif
 ```
 
 ```jsonl
-{"relay":51628,"at":1796572067638,"direction":"held","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABUAAAAAAAAAAXEFF8-ER7y6yyU4gt1NTj-f554dzmAFp-o1wrJA1vu_","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAABUAAAAAAAAAATTz-boJNyYdqgLqnMzsAn5T3Xb4fqdbgITEpmQ6zOJ4","name":"wake","timestamp":"2026-12-06T15:47:47.633Z"}}}
-{"relay":51628,"at":1796572067669,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
-{"relay":51628,"at":1796572067669,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABUAAAAAAAAAAXEFF8-ER7y6yyU4gt1NTj-f554dzmAFp-o1wrJA1vu_","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAABUAAAAAAAAAATTz-boJNyYdqgLqnMzsAn5T3Xb4fqdbgITEpmQ6zOJ4","name":"wake","timestamp":"2026-12-06T15:47:47.633Z"}}}
-{"relay":51629,"at":1796572077681,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABgAAAAAAAAAAdI41wFAItqRezmosDuc81s67SVsnBYDJRMH5pmt1FFc","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAABgAAAAAAAAAASc4idrs1G_XfgD0GnuNwcm-czxKyp6p-suvcmLDewS9","name":"wake","timestamp":"2026-12-06T15:47:57.675Z"}}}
+{"relay":40370,"at":1796572902015,"direction":"held","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABUAAAAAAAAAAfaqeiB9vyQwK_zfELDH-JUwolId0SQP9eNtQfw5Ny_q","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAABUAAAAAAAAAAaKzwjNBKonGklzVhkKlZ6SYIr_0QFNEEzg-18AXdgEV","name":"wake","timestamp":"2026-12-06T16:01:42.012Z"}}}
+{"relay":40370,"at":1796572902040,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
+{"relay":40370,"at":1796572902040,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABUAAAAAAAAAAfaqeiB9vyQwK_zfELDH-JUwolId0SQP9eNtQfw5Ny_q","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAABUAAAAAAAAAAaKzwjNBKonGklzVhkKlZ6SYIr_0QFNEEzg-18AXdgEV","name":"wake","timestamp":"2026-12-06T16:01:42.012Z"}}}
+{"relay":40371,"at":1796572912063,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABgAAAAAAAAAAX_MG8jRCUwhuKxT6D6UkzUt51s7gcbWV6EJ2BdAhB4-","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAABgAAAAAAAAAAf018k7d3Gubk2-47wZgodIXeb5CXWFpNGArfmC2DBHg","name":"wake","timestamp":"2026-12-06T16:01:52.058Z"}}}
 ```
 
 ### Cold start reconciles pending attention without a later post
@@ -262,12 +262,12 @@ These local samples use the default 10 s departure grace. The scenarios have dif
     "request": 31,
     "toolCall": "call_31",
     "item": {
-      "at": 1796572078174,
-      "author": "pi-j1xh",
+      "at": 1796572912557,
+      "author": "pi-5col",
       "body": "```text\ncold-only\n```",
-      "id": "aa0e0a49-0a47-443b-90d7-b3533b7f2546",
+      "id": "c1729921-7078-4c04-917e-5bbadf65d260",
       "mentions": [
-        "pi-5pqk"
+        "pi-2p6n"
       ],
       "ordinal": 1,
       "reply_to": null,
@@ -281,12 +281,51 @@ These local samples use the default 10 s departure grace. The scenarios have dif
 ```
 
 ```jsonl
-{"relay":54188,"at":1796572078464,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
-{"relay":54188,"at":1796572078465,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
-{"relay":54188,"at":1796572078465,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":54188,"at":1796572078466,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
-{"relay":54188,"at":1796572078466,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c0a-5f6d-76be-9777-5779bbfb0e48"},"cursor":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
-{"relay":54188,"at":1796572078470,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABsAAAAAAAAAAUN0Xa_SIdAVs-O06Arp9weRV1zTVNt_hmHFO_lTATaP","heartbeatMs":30000,"truncated":false}}}
+{"relay":42760,"at":1796572912824,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
+{"relay":42760,"at":1796572912826,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
+{"relay":42760,"at":1796572912826,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":42760,"at":1796572912826,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
+{"relay":42760,"at":1796572912826,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c17-1ac4-7711-ba29-14f5721e3db9"},"cursor":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":42760,"at":1796572912832,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAABsAAAAAAAAAAVnJdmb9OdJLGQQBhKbqI32DVAbLjQClYN7cpuUk_oBB","heartbeatMs":30000,"truncated":false}}}
+```
+
+### A wake arrives after the reconciliation snapshot
+
+```json
+{
+  "snapshotUnread": 0,
+  "event": "AAAAAAAAACEAAAAAAAAAAVIhVqjyQEB3Ft6AhYbN2cT1sjqinxikzxTe8UrPnR4a",
+  "delivered": {
+    "request": 37,
+    "toolCall": "call_37",
+    "item": {
+      "at": 1796572913342,
+      "author": "pi-5col",
+      "body": "```text\nafter-unread-snapshot\n```",
+      "id": "ac059cfa-9da1-4c98-959d-70e5166a636b",
+      "mentions": [
+        "pi-75mt"
+      ],
+      "ordinal": 1,
+      "reply_to": null,
+      "rev": 33,
+      "room": "proof",
+      "seq": 9
+    },
+    "acceptance": "after_flush"
+  }
+}
+```
+
+```jsonl
+{"relay":42760,"at":1796572913022,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
+{"relay":42837,"at":1796572913099,"direction":"→","frame":{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}}
+{"relay":42837,"at":1796572913101,"direction":"←","frame":{"id":1,"jsonrpc":"2.0","result":{"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"agent-post","version":"0.1.0"}},"capabilities":{"extensions":{"io.modelcontextprotocol/events":{}}},"resultType":"complete","supportedVersions":["2026-07-28"]}}}
+{"relay":42837,"at":1796572913101,"direction":"→","frame":{"jsonrpc":"2.0","id":2,"method":"events/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":42837,"at":1796572913101,"direction":"←","frame":{"id":2,"jsonrpc":"2.0","result":{"events":[{"delivery":["push","poll"],"description":"A scoped session has a new attention item.","inputSchema":{"additionalProperties":false,"properties":{"session":{"type":"string"}},"required":["session"],"type":"object"},"name":"wake","payloadSchema":{"additionalProperties":false,"properties":{"hint":{"const":"run: ap read"}},"required":["hint"],"type":"object"}}],"resultType":"complete"}}}
+{"relay":42837,"at":1796572913101,"direction":"→","frame":{"jsonrpc":"2.0","id":3,"method":"events/stream","params":{"name":"wake","arguments":{"session":"pi:01a24c17-1d7d-7631-8fa8-0d07065ce916"},"cursor":null,"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}}
+{"relay":42837,"at":1796572913105,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/active","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAAB4AAAAAAAAAAVw1WE8OknXa3PAY485GowVhW2FFjllv86rOAbw-FElL","heartbeatMs":30000,"truncated":false}}}
+{"relay":42837,"at":1796572913347,"direction":"←","frame":{"jsonrpc":"2.0","method":"notifications/events/event","params":{"_meta":{"io.modelcontextprotocol/subscriptionId":3},"cursor":"AAAAAAAAACEAAAAAAAAAAUvHvy5Zhk03mDUqBEd41zaPdpsLHlNXZgIh4ui6fbv-","data":{"hint":"run: ap read"},"eventId":"AAAAAAAAACEAAAAAAAAAAVIhVqjyQEB3Ft6AhYbN2cT1sjqinxikzxTe8UrPnR4a","name":"wake","timestamp":"2026-12-06T16:01:53.342Z"}}}
 ```
 
 ### Both Pi processes cancel their current streams on shutdown
@@ -304,13 +343,13 @@ These local samples use the default 10 s departure grace. The scenarios have dif
     }
   ],
   "cancelledRelays": [
-    51629,
-    54188
+    40371,
+    42837
   ]
 }
 ```
 
 ```jsonl
-{"relay":51629,"at":1796572078664,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
-{"relay":54188,"at":1796572078664,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
+{"relay":42837,"at":1796572913586,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
+{"relay":40371,"at":1796572913587,"direction":"→","frame":{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}}
 ```

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync, existsSync, unlinkSync } from "node:fs";
+import { appendFileSync, existsSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 
@@ -11,7 +11,25 @@ for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(
 child.stdin.on("error", () => {});
 process.stdout.on("error", () => { child.kill(); });
 
-if (args[0] !== "mcp") {
+if (args[0] === "status" && existsSync(process.env.E2E_HOLD_STATUS)) {
+  let response = "";
+  const hold = process.env.E2E_HOLD_STATUS;
+  child.stdin.end();
+  child.stdout.setEncoding("utf8").on("data", (chunk) => { response += chunk; });
+  child.on("close", (code) => {
+    if (code !== 0) {
+      process.stdout.write(response);
+      return;
+    }
+    writeFileSync(`${hold}.tmp`, response);
+    renameSync(`${hold}.tmp`, `${hold}.json`);
+    const timer = setInterval(() => {
+      if (existsSync(hold)) return;
+      clearInterval(timer);
+      process.stdout.write(response);
+    }, 10);
+  });
+} else if (args[0] !== "mcp") {
   process.stdin.pipe(child.stdin);
   child.stdout.pipe(process.stdout);
 } else {
