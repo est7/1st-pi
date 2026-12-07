@@ -500,7 +500,7 @@ try {
       cwd,
       encoding: "utf8",
       // cc-safety-net appends audit logs under CC_SAFETY_NET_AUDIT_HOME; keep them in the scenario.
-      env: { ...baseEnv, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", CC_SAFETY_NET_AUDIT_HOME: home, ...extraEnv },
+      env: { ...baseEnv, HOME: home, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", AGENT_POST_DISABLE: "1", CC_SAFETY_NET_AUDIT_HOME: home, ...extraEnv },
       timeout: 180_000,
     });
     const marker = run.stdout?.split("\n").find((l) => l.startsWith("@@SMOKE@@"));

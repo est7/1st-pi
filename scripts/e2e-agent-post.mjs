@@ -250,11 +250,9 @@ function report() {
 let piVersion;
 try {
   const manifest = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
-  const optInDirectory = join(repo, "extensions/agent-post");
-  assert(manifest.pi.extensions.every((entry) => {
-    const path = resolve(repo, entry);
-    return path !== optInDirectory && !path.startsWith(`${optInDirectory}${sep}`);
-  }), "Agent Post must remain outside the preset default extension inventory");
+  const defaultEntry = join(repo, "extensions/agent-post/index.ts");
+  assert(manifest.pi.extensions.some((entry) => resolve(repo, entry) === defaultEntry),
+    "Agent Post must be included in the preset default extension inventory");
   const configured = process.env.AP_BIN || "ap";
   const candidates = configured.includes("/") ? [resolve(configured)]
     : process.env.PATH.split(delimiter).map((directory) => resolve(directory, configured));

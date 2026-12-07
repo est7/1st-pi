@@ -10,7 +10,7 @@ const cursorEntry = "agent-post-wake-cursor";
 
 async function unread(binary: string, cwd: string, sessionId: string, signal: AbortSignal): Promise<number> {
   const env: NodeJS.ProcessEnv = { ...process.env, PI_SESSION_ID: sessionId };
-  for (const key of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"]) {
+  for (const key of ["CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "AGENT_POST_SESSION"]) {
     delete env[key];
   }
   const { stdout } = await exec(binary, ["status"], { cwd, env, signal, timeout: 5_000 });
@@ -89,6 +89,7 @@ async function follow(pi: ExtensionAPI, ctx: ExtensionContext, binary: string, s
       await streamWake(binary, ctx.cwd, `pi:${sessionId}`, cursor, attemptSignal, receive);
       if (reconciliationError) throw reconciliationError;
     } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") return;
       if (!signal.aborted && !warned) {
         ctx.ui.notify(`Agent Post wake disconnected: ${String(error)}`, "warning");
         warned = true;
@@ -107,6 +108,10 @@ export default function agentPost(pi: ExtensionAPI) {
   let current: { abort: AbortController; done: Promise<void> } | undefined;
   pi.on("session_start", (_event, ctx) => {
     current?.abort.abort();
+    if (process.env.AGENT_POST_DISABLE === "1") {
+      current = undefined;
+      return;
+    }
     const abort = new AbortController();
     const configured = process.env.AP_BIN || "ap";
     const binary = configured.includes("/") ? resolve(configured) : configured;

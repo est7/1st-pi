@@ -1,6 +1,6 @@
 {
   "name": "1st-pi",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "est7's Pi coding agent preset — skills, extensions, prompts, and themes.",
   "license": "MIT",
   "author": "est7",
@@ -86,7 +86,8 @@
       "./extensions/packages/autoname.ts",
       "./extensions/packages/session-recap.ts",
       "./extensions/packages/tasks.ts",
-      "./extensions/packages/subagents.ts"
+      "./extensions/packages/subagents.ts",
+      "./extensions/agent-post/index.ts"
     ],
     "skills": [
       "./skills"
