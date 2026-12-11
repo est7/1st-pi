@@ -286,6 +286,20 @@ const scenarios = {
     return { failures };
   },
 
+  // Reload before recap's delayed startup check fires, then use the new runner.
+  async reload({ cwd }) {
+    const { ui } = await recordingTuiContext();
+    const messages = [];
+    ui.notify = (message) => messages.push(message);
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+    await session.reload();
+    await new Promise((done) => setTimeout(done, 350));
+    await session.prompt("/btw:copy --all");
+    await session.prompt("/btw:compact");
+    const expected = ["No BTW thread to copy.", "No BTW thread to compact."];
+    return { failures: expected.filter((msg) => !messages.includes(msg)).map((msg) => `missing BTW notification after reload: ${msg}`) };
+  },
+
   // With Pi's own read/grep/find gone (readseek and FFF own those names), Plan mode's
   // automatic policy would admit no inspection tool. The preset's persisted
   // defaultPlanTools must restore them, while edits and destructive bash stay blocked.
@@ -433,6 +447,7 @@ const setups = {
   },
   readseek: () => {},
   tui: () => {},
+  reload: () => {},
   planMode: () => {},
   planModeLegacy: (agentDir) => writeJson(join(agentDir, "plan-mode.json"), LEGACY_PLAN_MODE),
   // The Plan settings entry is a symlink to an inert FIFO; nothing may open it.

@@ -1,6 +1,6 @@
 {
   "name": "1st-pi",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "est7's Pi coding agent preset — skills, extensions, prompts, and themes.",
   "license": "MIT",
   "author": "est7",
@@ -34,20 +34,20 @@
   "dependencies": {
     "@ff-labs/pi-fff": "^0.11.0",
     "@juicesharp/rpiv-ask-user-question": "^2.15.0",
-    "@narumitw/pi-goal": "^0.55.11",
-    "@narumitw/pi-plan-mode": "^0.63.4",
+    "@narumitw/pi-goal": "^0.55.13",
+    "@narumitw/pi-plan-mode": "^0.66.0",
     "@quintinshaw/pi-dynamic-workflows": "^3.14.0",
     "@tintinweb/pi-subagents": "^0.26.3",
     "@tintinweb/pi-tasks": "^0.9.1",
     "@tmustier/pi-session-recap": "^0.6.1",
-    "cc-safety-net": "^2.9.0",
-    "pi-autoname": "^0.7.5",
-    "pi-btw": "^0.8.0",
-    "pi-cache-optimizer": "^2.10.9",
-    "pi-context-view": "^0.9.0",
+    "cc-safety-net": "^2.9.4",
+    "pi-autoname": "^0.7.8",
+    "pi-btw": "^0.9.1",
+    "pi-cache-optimizer": "^2.10.12",
+    "pi-context-view": "^0.10.0",
     "pi-everforest-tui": "^0.2.2",
     "pi-readseek": "^0.13.16",
-    "pi-tidy": "^0.13.0",
+    "pi-tidy": "^0.14.0",
     "pi-web-access": "^0.48.0"
   },
   "scripts": {
@@ -64,7 +64,9 @@
     "@earendil-works/pi-tui": ">=1.1.0"
   },
   "overrides": {
-    "cross-spawn": "^7.1.2"
+    "@earendil-works/pi-coding-agent": {
+      "minimatch@11.0.9": "11.0.12"
+    }
   },
   "pi": {
     "extensions": [

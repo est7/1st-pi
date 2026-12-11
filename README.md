@@ -8,7 +8,7 @@
 
 ## 安装
 
-需要 Pi `>=1.4.0`，因为 `pi-autoname` 的 Pi peer 是 `^1.4.0`，`pi-context-view` 的 `/context` 需要 `>=1.3`。`pi-btw` 0.7 起要求 `>=0.85.1`。`pi-web-access` 0.44 起要求 Node `>=22.19.0`。
+本 preset 要求 Pi `>=1.4.0`。`pi-context-view` 的 `/context` 需要 `>=1.3`。`pi-btw` 0.7 起要求 `>=0.85.1`。`pi-web-access` 0.44 起要求 Node `>=22.19.0`。
 
 macOS 上 `pi-readseek` 的原生二进制动态链接 Homebrew 库，缺少任意一个时 `read`/`edit`/`write` 会因 dyld 报错失败（0.11 起新增 `ftxui`，0.12.1 起新增 `re2`，0.13.11 起新增 `libgit2`）：
 
@@ -129,7 +129,7 @@ Preset 默认开启以下 TUI 增强，session 中持久化的个人选择优先
 
 ## Agent Post
 
-Agent Post 扩展已默认启用，适用于 Pi 1.7.0 和提供 MCP Events 的 `ap`（可通过 `cargo install agent-post --locked` 安装）。
+Agent Post 扩展已默认启用，已在 Pi 1.9.1 上验证，需要提供 MCP Events 的 `ap`（可通过 `cargo install agent-post --locked` 安装）。
 扩展默认从 `PATH` 启动 `ap mcp`，也可以通过 `AP_BIN` 指定可执行文件。如果机器上未安装 `ap`（`ENOENT`），扩展会静默退出，不产生告警；设置 `AGENT_POST_DISABLE=1` 可显式关闭。
 
 扩展接收当前 Pi 会话的 `wake` 事件。空闲时它会发起一轮推理，运行中它会把提示排入这一轮的
@@ -149,17 +149,17 @@ AP_BIN=/absolute/path/to/ap npm run e2e:agent-post
 | [pi-web-access](https://www.npmjs.com/package/pi-web-access) | Web 搜索、URL/GitHub/YouTube 访问、来源检查与可配置 provider routing |
 | [pi-everforest-tui](https://www.npmjs.com/package/pi-everforest-tui) | Everforest light/dark themes 与可选 TUI 增强 |
 | [pi-autoname](https://www.npmjs.com/package/pi-autoname) | 用模型为会话命名（首轮生成、任务收尾时修正、话题偏移时更新），`/autoname` 手动重命名，终端标题显示运行中动画 |
-| [pi-tidy](https://www.npmjs.com/package/pi-tidy) | 工具调用折叠：一次 run 折叠为一行摘要，连续调用分组；展开的 run 中 edit/write diff、失败与后台任务保持可见（默认 run 结束后整轮折叠，用 `/tidy turn` 或 `Ctrl+O` 展开）；`/tidy settings` 调整 |
+| [pi-tidy](https://www.npmjs.com/package/pi-tidy) | 工具调用折叠：一次 run 折叠为一行摘要，连续调用分组；展开的 run 中 edit/write diff、失败与后台任务保持可见（默认 run 结束后整轮折叠，用 `/tidy turn` 或 `Ctrl+O` 展开）；`/tidy settings` 调整。升级后请重启 Pi，使后台任务行采用新版渲染 |
 | [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) | 多问题、选项预览和自由输入的结构化提问 UI |
 | [@narumitw/pi-goal](https://www.npmjs.com/package/@narumitw/pi-goal) | Session-scoped `/goal` 持续执行与完成/阻塞门禁 |
-| [@narumitw/pi-plan-mode](https://www.npmjs.com/package/@narumitw/pi-plan-mode) | Codex 风格 `/plan`：只读探索、结构化提问（`plan_mode_question`）并用 `plan_mode_complete` 提交可执行计划，之后 `/plan implement` |
+| [@narumitw/pi-plan-mode](https://www.npmjs.com/package/@narumitw/pi-plan-mode) | Codex 风格 `/plan`：只读探索、结构化提问（`plan_mode_question`）并用 `plan_mode_complete` 提交可执行计划，之后 `/plan implement`。`Ctrl+Shift+S` 切换问卷和自由讨论，默认记住上次选择 |
 | [cc-safety-net](https://www.npmjs.com/package/cc-safety-net) | 在工具调用执行前拦截破坏性命令（`git reset --hard`、`git push --force`、危险 `rm -rf`、`curl … \| bash`）与 SSH key、`.env` 等 secret 访问；`/cc-safety-net` 解释拦截原因与规则 |
 | [@ff-labs/pi-fff](https://www.npmjs.com/package/@ff-labs/pi-fff) | 本地 Rust 模糊文件/内容搜索与 `@` 自动补全；`find`/`grep` 支持 workspace-relative 约束和 workspace 外的绝对路径 |
 | [pi-readseek](https://www.npmjs.com/package/pi-readseek) | Parser-backed code map/search、PDF index/view、definition/reference、syntax check、hashline edit 与 workspace rename；caption/OCR/object detection 只在显式调用对应工具时使用本地已安装模型，不会自动下载；其 edit 可进行带警告的 fuzzy anchor relocation，不等同于严格 stale rejection |
-| [pi-btw](https://www.npmjs.com/package/pi-btw) | 不污染主上下文的并行 `/btw` 旁路对话 |
+| [pi-btw](https://www.npmjs.com/package/pi-btw) | `/btw` 开启独立的旁路对话，`/btw:copy` 复制最近一次回复（`--all` 复制整段对话），`/btw:compact` 压缩旁路上下文 |
 | [pi-cache-optimizer](https://www.npmjs.com/package/pi-cache-optimizer) | Provider prompt cache 优化（OpenAI-compatible proxy 的 `prompt_cache_key` 兜底、Anthropic TTL 修复等）与 footer 中的 cache 命中统计；`/cache-optimizer doctor` 诊断 |
-| [pi-context-view](https://www.npmjs.com/package/pi-context-view) | `/context` 上下文占用地图，`/context injections` 查看 system prompt、tool 定义与其他 extension 注入的内容 |
-| [@tmustier/pi-session-recap](https://www.npmjs.com/package/@tmustier/pi-session-recap) | 离开终端一段时间或重新打开 session 时，在 editor 上方显示“你离开时发生了什么”的简短 recap；`/recap` 手动生成 |
+| [pi-context-view](https://www.npmjs.com/package/pi-context-view) | `/context` 上下文占用地图，`/context injections` 查看 system prompt、tool 定义与其他 extension 注入的内容。Pi Web 以可交互卡片显示两个视图 |
+| [@tmustier/pi-session-recap](https://www.npmjs.com/package/@tmustier/pi-session-recap) | 离开终端一段时间或重新打开 session 时，在 editor 上方显示“你离开时发生了什么”的简短 recap；`/recap` 手动生成。会话切换或 `/reload` 后，旧会话待执行的启动回顾自动跳过 |
 | [@tintinweb/pi-subagents](https://www.npmjs.com/package/@tintinweb/pi-subagents) | Claude Code 风格 sub-agents |
 | [@tintinweb/pi-tasks](https://www.npmjs.com/package/@tintinweb/pi-tasks) | Task tracking 与协作 |
 | [@quintinshaw/pi-dynamic-workflows](https://www.npmjs.com/package/@quintinshaw/pi-dynamic-workflows) | 动态 workflows；3.x 的关键词只授权模型选择 workflow、不再强制触发；preset 默认关闭该关键词入口，仍可通过 `/workflows`、已保存 workflow slash command 或显式 `/workflows-trigger on` 启用 |
@@ -177,7 +177,7 @@ npm run check:resources
 
 `prepack` 会执行相同校验，防止静态副本与依赖版本漂移。
 
-`package.json#overrides` 把 `cross-spawn` 固定到 `^7.1.2`，以修复 [GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)（Windows 下 spawn 批处理文件的命令注入）。原因是 Pi 1.7.0 精确依赖 `cross-spawn@7.0.6`。npm 只在本仓库作为根项目安装时应用 overrides，通过 `pi install` 安装 preset 的用户仍会拿到 Pi 自己锁定的版本，需等 Pi 上游升级。Pi 发布修复版后删除该 override。
+Pi 1.9.1 固定依赖 `minimatch@11.0.9`。本仓库通过 npm override 将 Pi 引入的该版本替换为 `11.0.12`，修复 [GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w)。npm 只应用根项目的 overrides，因此通过 `pi install` 安装 preset 时，Pi 的依赖版本由宿主决定。
 
 TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.json` 的 `owners` 为准，smoke 会校验）：
 

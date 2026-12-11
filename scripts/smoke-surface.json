@@ -97,6 +97,8 @@
     "btw",
     "btw:ask",
     "btw:clear",
+    "btw:compact",
+    "btw:copy",
     "btw:inject",
     "btw:model",
     "btw:new",
