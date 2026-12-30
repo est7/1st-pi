@@ -271,6 +271,17 @@ const scenarios = {
     return { failures };
   },
 
+  // Migration must leave well-formed JSON that fails upstream's schema check
+  // (e.g. an invalid thinkingLevel) byte-for-byte untouched.
+  async planModeUpgradeInvalidShape({ cwd }) {
+    const failures = [];
+    const settingsPath = join(process.env.PI_CODING_AGENT_DIR, "pi-plan-mode.json");
+    const before = readFileSync(settingsPath);
+    await openSession(cwd);
+    if (!readFileSync(settingsPath).equals(before)) failures.push("invalid-shape pi-plan-mode.json was rewritten");
+    return { failures };
+  },
+
   // A legacy <agentDir>/plan-mode.json is pi-plan-mode's settings while the canonical
   // file is missing: the preset must not create a canonical file that shadows it.
   async planModeLegacy({ cwd }) {
@@ -629,6 +640,10 @@ const setups = {
     const broken = Buffer.concat([raw.subarray(0, idx), Buffer.from([0xff]), raw.subarray(idx + marker.length)]);
     writeFileSync(path, broken);
   },
+  planModeUpgradeInvalidShape: (agentDir) => writeJson(join(agentDir, "pi-plan-mode.json"), {
+    thinkingLevel: "not-a-valid-level",
+    defaultPlanTools: ["read", "readSeek_def", "readSeek_refs", "readSeek_search"],
+  }),
   planModeLegacy: (agentDir) => writeJson(join(agentDir, "plan-mode.json"), LEGACY_PLAN_MODE),
   // The Plan settings entry is a symlink to an inert FIFO; nothing may open it.
   // mkfifo is POSIX-only: without it the scenario reports skipped, not failed.

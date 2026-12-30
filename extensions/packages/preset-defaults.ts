@@ -1,8 +1,10 @@
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { loadConfig as loadFffConfig } from "@ff-labs/pi-fff/src/config.ts";
+import { normalizePlanModeSettings } from "@narumitw/pi-plan-mode/src/settings.ts";
 import { loadWorkflowSettings, saveWorkflowSettings } from "@quintinshaw/pi-dynamic-workflows";
 import { loadSettings as loadSubagentsSettings } from "@tintinweb/pi-subagents/src/settings.ts";
 
@@ -194,6 +196,7 @@ function readPlanModeJsonObject(path: string): JsonObject | undefined {
     if (offset > MAX_PLAN_MODE_SETTINGS_BYTES) return undefined;
     const parsed: unknown = JSON.parse(STRICT_UTF8_DECODER.decode(buffer.subarray(0, offset)));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    if (!normalizePlanModeSettings(parsed)) return undefined;
     return parsed as JsonObject;
   } catch {
     return undefined;
@@ -202,13 +205,25 @@ function readPlanModeJsonObject(path: string): JsonObject | undefined {
   }
 }
 
-/** Writes a plan-mode JSON object only when serialized UTF-8 fits pi-plan-mode's 64 KiB limit. */
+/**
+ * Atomically publishes a plan-mode JSON object via a same-directory exclusive
+ * temp file + rename, only when serialized UTF-8 fits pi-plan-mode's 64 KiB cap.
+ */
 function writePlanModeJsonObject(path: string, document: JsonObject): boolean {
   const contents = `${JSON.stringify(document, null, 2)}\n`;
   if (Buffer.byteLength(contents, "utf8") > MAX_PLAN_MODE_SETTINGS_BYTES) return false;
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, contents, "utf-8");
-  return true;
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true });
+  const existingMode = lstatSync(path, { throwIfNoEntry: false })?.mode;
+  const mode = existingMode !== undefined ? existingMode & 0o777 : 0o600;
+  const tmpPath = join(dir, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmpPath, contents, { encoding: "utf-8", flag: "wx", mode });
+    renameSync(tmpPath, path);
+    return true;
+  } finally {
+    rmSync(tmpPath, { force: true });
+  }
 }
 
 /** `path` under the agent dir when the entry itself is a regular file; undefined otherwise. */
