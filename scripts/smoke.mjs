@@ -38,13 +38,14 @@ async function openSession(cwd, bindings = {}, options = {}) {
   const agentDir = sdk.getAgentDir();
   const eventBus = sdk.createEventBus();
   const settingsManager = sdk.SettingsManager.create(cwd, agentDir, options.projectTrusted === undefined ? undefined : { projectTrusted: options.projectTrusted });
+  const builtinPaths = options.builtinExtensionPaths ?? BUILTIN_EXTENSION_PATHS;
   const resourceLoader = new sdk.DefaultResourceLoader({
     cwd,
     agentDir,
     settingsManager,
     eventBus,
     noExtensions: true,
-    additionalExtensionPaths: [root, ...BUILTIN_EXTENSION_PATHS],
+    additionalExtensionPaths: [root, ...builtinPaths],
     extensionFactories: [
       { name: "codemode", factory: sdk.createCodemodeExtension(), replaceable: true, builtin: true },
       { name: "tool-search", factory: sdk.createToolSearchExtension(), replaceable: true, builtin: true },
@@ -405,12 +406,15 @@ const scenarios = {
     return { failures };
   },
 
-  // Explicit `defaultTools: ["-tool_search"]` opts out of the tool_search fallback.
+  // Explicit `defaultTools: [1, "-tool_search"]` ignores non-string entries like
+  // Pi's SettingsManager and opts out of the preset's tool_search fallback.
   async mcpOptOutToolSearch({ cwd }) {
     const failures = [];
+    const errors = [];
     const { ui } = await recordingTuiContext();
-    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
-    if (session.getActiveToolNames().includes("tool_search")) failures.push("tool_search activated despite defaultTools: [\"-tool_search\"]");
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui", onError: (e) => errors.push(`${e.extensionPath} ${e.event}: ${e.error}`) });
+    if (errors.length > 0) failures.push(`unexpected extension errors: ${errors.join("; ")}`);
+    if (session.getActiveToolNames().includes("tool_search")) failures.push("tool_search activated despite defaultTools: [1, \"-tool_search\"]");
     if (session.getActiveToolNames().includes("codemode")) failures.push("codemode activated despite autoEnableCodemode=false");
     return { failures };
   },
@@ -481,6 +485,35 @@ const scenarios = {
       if (pong.isError || !text(pong).includes("pong")) failures.push(`late mcp__late__ping failed: ${text(pong)}`);
     }
     if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected unreachable warning on late registration: ${warnings.join("; ")}`);
+    return { failures };
+  },
+
+  // When builtin:mcp is disabled, an unrelated extension registering `/mcp`
+  // must not trick mcp-defaults into subscribing to `mcp_servers_change` and
+  // suppressing Pi's `register_mcp_server` error.
+  async mcpDisabledWithCustomCommand({ cwd }) {
+    const failures = [];
+    const errors = [];
+    const { ui } = await recordingTuiContext();
+    const { session } = await openSession(cwd, {
+      uiContext: ui,
+      mode: "tui",
+      onError: (e) => errors.push(`${e.event}: ${e.error}`),
+    }, {
+      builtinExtensionPaths: ["builtin:codemode", "builtin:tool-search"],
+      extraExtensionFactories: [{
+        name: "fake-mcp-cmd",
+        factory: (pi) => {
+          pi.registerCommand("mcp", { description: "Unrelated /mcp command", handler: async () => {} });
+        },
+      }],
+    });
+    if (!errors.some((e) => e.includes("register_mcp_server"))) {
+      failures.push(`expected register_mcp_server error without builtin:mcp, got: ${JSON.stringify(errors)}`);
+    }
+    if (session.getActiveToolNames().includes("tool_search")) {
+      failures.push("tool_search activated even though builtin:mcp is disabled");
+    }
     return { failures };
   },
 
@@ -860,7 +893,7 @@ const setups = {
     });
   },
   mcpOptOutToolSearch: (agentDir, _cwd, home) => {
-    writeJson(join(agentDir, "settings.json"), { defaultTools: ["-tool_search"] });
+    writeJson(join(agentDir, "settings.json"), { defaultTools: [1, "-tool_search"] });
     writeJson(join(agentDir, "mcp.json"), { mcpServers: { dummy: writeMockMcpServer(home) } });
   },
   mcpInvalidUtf8Runtime: (agentDir, _cwd, home) => {
@@ -880,6 +913,9 @@ const setups = {
   },
   mcpLateRegistration: (_agentDir, _cwd, home) => {
     writeMockMcpServer(home);
+  },
+  mcpDisabledWithCustomCommand: (agentDir, _cwd, home) => {
+    writeJson(join(agentDir, "mcp.json"), { mcpServers: { dummy: writeMockMcpServer(home) } });
   },
   mcpExplicitAutoEnableCodemode: (agentDir, _cwd, home) => {
     writeJson(join(agentDir, "mcp.json"), { autoEnableCodemode: true, mcpServers: { dummy: writeMockMcpServer(home) } });

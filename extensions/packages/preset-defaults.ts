@@ -356,7 +356,7 @@ export function readMcpJsonRuntime(path: string): McpJsonFileResult {
 }
 
 function readMcpAutoEnableCodemode(path: string): boolean | undefined {
-  const file = readMcpJsonFile(path);
+  const file = readMcpJsonRuntime(path);
   if (file.kind !== "ok") return undefined;
   return typeof file.object.autoEnableCodemode === "boolean" ? file.object.autoEnableCodemode : undefined;
 }

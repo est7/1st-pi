@@ -214,7 +214,7 @@ function loadEffectiveMcpConfig(cwd: string, projectTrusted: boolean): {
 			}
 			const parsed = parseServerConfig(name, raw);
 			if (!parsed) continue;
-			if (scope === "project" && typeof raw.url === "string" && raw.auth !== undefined) continue;
+			if (scope === "project" && "url" in raw && Boolean(raw.auth)) continue;
 			const clash = [...servers.keys()].find((other) => other !== name && mcpNamespace(other) === mcpNamespace(name));
 			if (clash) continue;
 			servers.set(name, parsed);
@@ -269,8 +269,10 @@ function matchesToolPattern(pattern: string, name: string): boolean {
 
 /** Honors explicit `defaultTools` opt-out (`-tool_search` or a plain allowlist omitting `tool_search`). */
 function isToolSearchOptedOutInSettings(pi: ExtensionAPI): boolean {
-	const defaultTools = pi.getSettings().defaultTools;
-	if (!Array.isArray(defaultTools) || defaultTools.length === 0) return false;
+	const raw = pi.getSettings().defaultTools;
+	if (!Array.isArray(raw)) return false;
+	const defaultTools = raw.filter((entry): entry is string => typeof entry === "string");
+	if (defaultTools.length === 0) return false;
 	const hasModifiers = defaultTools.some((entry) => entry.startsWith("+") || entry.startsWith("-"));
 	if (hasModifiers) {
 		let optedOut = false;
@@ -283,12 +285,12 @@ function isToolSearchOptedOutInSettings(pi: ExtensionAPI): boolean {
 	return !defaultTools.some((pattern) => matchesToolPattern(pattern, TOOL_SEARCH_TOOL));
 }
 
-function hasMcpExtension(pi: ExtensionAPI): boolean {
-	return pi.getCommands().some((command) => command.name === "mcp");
+function hasBuiltinMcpExtension(pi: ExtensionAPI): boolean {
+	return pi.getCommands().some((command) => command.name === "mcp" && command.sourceInfo?.path === "builtin:mcp");
 }
 
 function ensureToolSearchFallback(pi: ExtensionAPI, ctx: ExtensionContext): void {
-	if (!hasMcpExtension(pi)) return;
+	if (!hasBuiltinMcpExtension(pi)) return;
 
 	const tools = pi.getAllTools();
 	const hasReachingTool = (name: string) => tools.some((tool) => tool.name === name && typeof tool.reachesTools === "function");
@@ -323,7 +325,7 @@ export default function mcpDefaults(pi: ExtensionAPI): void {
 		// `register_mcp_server` error when `-builtin:mcp` is disabled. Because
 		// this extension sits before `builtin:mcp` in the runner, our handler
 		// activates `tool_search` before built-in MCP checks reachability.
-		if (!watchingMcpChanges && hasMcpExtension(pi)) {
+		if (!watchingMcpChanges && hasBuiltinMcpExtension(pi)) {
 			watchingMcpChanges = true;
 			pi.on("mcp_servers_change", (_changeEvent, changeCtx) => {
 				ensureToolSearchFallback(pi, changeCtx);
