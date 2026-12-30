@@ -439,6 +439,20 @@ const scenarios = {
     return { failures };
   },
 
+  // Explicit stateless protocol accepted by the installed Pi's @earendil-works/pi-mcp
+  // must activate tool_search at startup without an unreachable warning, while a
+  // rejected protocol string must not activate tool_search.
+  async mcpStatelessProtocol({ cwd }) {
+    const failures = [];
+    const warnings = [];
+    const { ui } = await recordingTuiContext();
+    ui.notify = (message, level) => { if (level === "warning" || level === "error") warnings.push(message); };
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+    if (!session.getActiveToolNames().includes("tool_search")) failures.push("tool_search did not activate at startup for valid stateless protocol server");
+    if (!(await waitForTools(session, ["mcp__dummy__ping"]))) failures.push("stateless protocol MCP server did not register mcp__dummy__ping");
+    if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected unreachable warning: ${warnings.join("; ")}`);
+    return { failures };
+  },
   // A rejected project entry (legacy `type: "sse"`) must not mask a valid global
   // stdio server in the preset's runtime view.
   async mcpInvalidProjectOverride({ cwd }) {
@@ -825,6 +839,16 @@ rl.on("line", (line) => {
         serverInfo: { name: "dummy", version: "0.0.1" },
       },
     }) + "\\n");
+  } else if (msg.method === "server/discover") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        supportedVersions: ["2026-07-28"],
+        capabilities: { tools: {} },
+        _meta: { "io.modelcontextprotocol/serverInfo": { name: "dummy", version: "0.0.1" } },
+      },
+    }) + "\\n");
   } else if (msg.method === "tools/list") {
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0",
@@ -906,6 +930,11 @@ const setups = {
     const marker = Buffer.from("__BAD_UTF8__", "utf8");
     const idx = raw.indexOf(marker);
     writeFileSync(path, Buffer.concat([raw.subarray(0, idx), Buffer.from([0xff]), raw.subarray(idx + marker.length)]));
+  },
+  mcpStatelessProtocol: (agentDir, _cwd, home) => {
+    writeJson(join(agentDir, "mcp.json"), {
+      mcpServers: { dummy: { ...writeMockMcpServer(home), protocol: "2026-07-28" } },
+    });
   },
   mcpInvalidProjectOverride: (agentDir, cwd, home) => {
     writeJson(join(agentDir, "mcp.json"), { mcpServers: { dummy: writeMockMcpServer(home) } });

@@ -10,7 +10,9 @@
  *   codemode-only and do not trigger `tool_search`.
  */
 
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { type ExtensionAPI, type ExtensionContext, getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
 	applyPresetDefault,
@@ -21,16 +23,25 @@ import {
 
 const CODEMODE_TOOL = "codemode";
 const TOOL_SEARCH_TOOL = "tool_search";
-const SERVER_NAME_RE = /^[A-Za-z0-9_-]+$/;
 const PROPERTY_NAME_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-const STATELESS_PROTOCOL_VERSION = "2025-11-25";
 const MCP_RESOURCE_TOOLS = new Set(["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]);
 const MCP_EXPOSURE_ALIASES: Readonly<Record<string, string>> = { "codemode-deferred": "codemode" };
 const MCP_EXPOSURES = new Set(["codemode", "deferred", "direct", "hidden"]);
 const PROJECT_OVERRIDE_KEYS = new Set(["enabled", "exposure", "toolExposure"]);
 
 type JsonObject = Record<string, unknown>;
+
+interface PiMcpModule {
+	validateMcpServerConfig?: (
+		name: string,
+		raw: unknown,
+		options?: { checkMetadataDocumentCallback?: (callbackUrl: string | undefined) => string | undefined },
+	) => { kind: "invalid"; error: string } | { kind: "http" | "stdio"; config: JsonObject };
+	isMcpServerOverride?: (entry: JsonObject) => boolean;
+	mcpNamespace?: (server: string) => string;
+	isMcpInputSchemaDeclarable?: (schema: unknown) => boolean;
+}
 
 interface EffectiveServerConfig {
 	raw: JsonObject;
@@ -43,11 +54,31 @@ function isPlainObject(value: unknown): value is JsonObject {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isStringRecord(value: unknown): boolean {
-	return isPlainObject(value) && Object.values(value).every((entry) => typeof entry === "string");
+/**
+ * Loads `@earendil-works/pi-mcp` from the running Pi installation's own
+ * dependency tree (supporting nested, hoisted, and pnpm layouts) so server
+ * validation matches the installed Pi version without duplicating protocol rules.
+ */
+async function loadPiMcp(): Promise<PiMcpModule | undefined> {
+	try {
+		const piEntry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+		let dir = dirname(piEntry);
+		while (true) {
+			const candidate = join(dir, "node_modules", "@earendil-works", "pi-mcp", "dist", "index.js");
+			if (existsSync(candidate)) {
+				return (await import(pathToFileURL(candidate).href)) as PiMcpModule;
+			}
+			const parent = dirname(dir);
+			if (parent === dir) break;
+			dir = parent;
+		}
+	} catch {
+		// Fall back if running in a single-file binary without unpacked node_modules.
+	}
+	return undefined;
 }
 
-function mcpNamespace(server: string): string {
+function fallbackMcpNamespace(server: string): string {
 	return `mcp__${server.replace(/-/g, "_")}`;
 }
 
@@ -55,14 +86,14 @@ function isMcpToolName(name: string): boolean {
 	return name.startsWith("mcp__") || MCP_RESOURCE_TOOLS.has(name);
 }
 
-/** Mirrors `@earendil-works/pi-mcp`'s `isMcpInputSchemaDeclarable` (which `tool_search` enforces). */
-function isMcpInputSchemaDeclarable(schema: unknown): boolean {
-	if (Array.isArray(schema)) return schema.every(isMcpInputSchemaDeclarable);
+/** Fallback when running against a Pi version before `isMcpInputSchemaDeclarable` was exported. */
+function fallbackIsMcpInputSchemaDeclarable(schema: unknown): boolean {
+	if (Array.isArray(schema)) return schema.every(fallbackIsMcpInputSchemaDeclarable);
 	if (typeof schema !== "object" || schema === null) return true;
 	return Object.entries(schema).every(([key, value]) => {
 		if (key === "properties" && isPlainObject(value)) {
 			return Object.entries(value).every(
-				([name, prop]) => PROPERTY_NAME_RE.test(name) && isMcpInputSchemaDeclarable(prop),
+				([name, prop]) => PROPERTY_NAME_RE.test(name) && fallbackIsMcpInputSchemaDeclarable(prop),
 			);
 		}
 		return (
@@ -70,7 +101,7 @@ function isMcpInputSchemaDeclarable(schema: unknown): boolean {
 			key === "enum" ||
 			key === "default" ||
 			key === "examples" ||
-			isMcpInputSchemaDeclarable(value)
+			fallbackIsMcpInputSchemaDeclarable(value)
 		);
 	});
 }
@@ -81,48 +112,20 @@ function normalizeExposure(value: unknown): string | undefined {
 	return MCP_EXPOSURES.has(resolved) ? resolved : undefined;
 }
 
-function isProjectOverride(entry: JsonObject): boolean {
-	return entry.command === undefined && entry.url === undefined && entry.type === undefined;
-}
-
-function isValidOAuth(value: unknown): boolean {
-	if (value === undefined) return true;
-	if (!isPlainObject(value)) return false;
-	if (value.clientId !== undefined && typeof value.clientId !== "string") return false;
-	if (value.clientSecret !== undefined && typeof value.clientSecret !== "string") return false;
-	const port = value.callbackPort;
-	if (port !== undefined && (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535)) {
-		return false;
+function resolveExposureAliases(raw: JsonObject): JsonObject {
+	const resolved: JsonObject = { ...raw };
+	if (typeof raw.exposure === "string" && Object.hasOwn(MCP_EXPOSURE_ALIASES, raw.exposure)) {
+		resolved.exposure = MCP_EXPOSURE_ALIASES[raw.exposure];
 	}
-	if (value.callbackUrl !== undefined) {
-		if (typeof value.callbackUrl !== "string" || !URL.canParse(value.callbackUrl)) return false;
-		const parsed = new URL(value.callbackUrl);
-		if (parsed.protocol !== "http:" || !LOOPBACK_HOSTS.has(parsed.hostname) || parsed.search !== "" || parsed.hash !== "") {
-			return false;
-		}
-		if (parsed.port && port !== undefined && Number(parsed.port) !== port) return false;
+	if (isPlainObject(raw.toolExposure)) {
+		resolved.toolExposure = Object.fromEntries(
+			Object.entries(raw.toolExposure).map(([tool, value]) => [
+				tool,
+				typeof value === "string" && Object.hasOwn(MCP_EXPOSURE_ALIASES, value) ? MCP_EXPOSURE_ALIASES[value] : value,
+			]),
+		);
 	}
-	if (value.scope !== undefined && typeof value.scope !== "string") return false;
-	if (value.clientName !== undefined && (typeof value.clientName !== "string" || !value.clientName.trim())) {
-		return false;
-	}
-	const registration = value.clientRegistration;
-	if (registration !== undefined && registration !== "auto" && registration !== "dcr") {
-		if (registration !== "cimd") return false;
-		if (value.clientId !== undefined || value.clientName !== undefined) return false;
-		if (typeof value.callbackUrl === "string") {
-			const parsed = new URL(value.callbackUrl);
-			if (parsed.hostname === "[::1]" || parsed.pathname !== "/callback") return false;
-		}
-	}
-	if (value.authServerMetadataUrl !== undefined) {
-		if (typeof value.authServerMetadataUrl !== "string" || !URL.canParse(value.authServerMetadataUrl)) return false;
-		const parsed = new URL(value.authServerMetadataUrl);
-		if (!(parsed.protocol === "https:" || (parsed.protocol === "http:" && LOOPBACK_HOSTS.has(parsed.hostname)))) {
-			return false;
-		}
-	}
-	return true;
+	return resolved;
 }
 
 function isValidAuth(auth: unknown, url: string): boolean {
@@ -132,67 +135,65 @@ function isValidAuth(auth: unknown, url: string): boolean {
 	return parsed.protocol === "https:" || LOOPBACK_HOSTS.has(parsed.hostname);
 }
 
-/**
- * Mirrors Pi's `validateMcpServerConfig` (`@earendil-works/pi-mcp` +
- * `core/mcp-servers.ts`) so runtime discovery matches the servers Pi accepts.
- */
-function parseServerConfig(name: string, raw: JsonObject): EffectiveServerConfig | undefined {
-	if (!SERVER_NAME_RE.test(name)) return undefined;
-	if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") return undefined;
-	if (raw.protocol !== undefined && raw.protocol !== "auto" && raw.protocol !== STATELESS_PROTOCOL_VERSION) {
-		return undefined;
+function checkMetadataDocumentCallback(callbackUrl: string | undefined): string | undefined {
+	if (callbackUrl === undefined) return undefined;
+	const url = new URL(callbackUrl);
+	return url.hostname !== "[::1]" && url.pathname === "/callback"
+		? undefined
+		: 'oauth.clientRegistration "cimd" requires oauth.callbackUrl on localhost or 127.0.0.1 with path /callback';
+}
+
+function parseServerConfig(name: string, raw: JsonObject, piMcp?: PiMcpModule): EffectiveServerConfig | undefined {
+	const resolved = resolveExposureAliases(raw);
+	let kind: "http" | "stdio";
+	if (piMcp?.validateMcpServerConfig) {
+		const validated = piMcp.validateMcpServerConfig(name, resolved, { checkMetadataDocumentCallback });
+		if (validated.kind === "invalid") return undefined;
+		kind = validated.kind;
+	} else {
+		if (resolved.type === "sse") return undefined;
+		if (typeof resolved.url === "string" && URL.canParse(resolved.url)) kind = "http";
+		else if (typeof resolved.command === "string") kind = "stdio";
+		else return undefined;
 	}
-	if (raw.description !== undefined && typeof raw.description !== "string") return undefined;
-	if (raw.timeout !== undefined && (typeof raw.timeout !== "number" || !(raw.timeout > 0))) return undefined;
 
 	let exposure: string | undefined;
-	if (raw.exposure !== undefined) {
-		exposure = normalizeExposure(raw.exposure);
+	if (resolved.exposure !== undefined) {
+		exposure = normalizeExposure(resolved.exposure);
 		if (!exposure) return undefined;
 	}
 	let toolExposure: Record<string, string> | undefined;
-	if (raw.toolExposure !== undefined) {
-		if (!isPlainObject(raw.toolExposure)) return undefined;
+	if (resolved.toolExposure !== undefined) {
+		if (!isPlainObject(resolved.toolExposure)) return undefined;
 		toolExposure = {};
-		for (const [tool, value] of Object.entries(raw.toolExposure)) {
+		for (const [tool, value] of Object.entries(resolved.toolExposure)) {
 			const normalized = normalizeExposure(value);
 			if (!normalized) return undefined;
 			toolExposure[tool] = normalized;
 		}
 	}
-
-	const { type, url, command } = raw;
-	if (type === "sse") return undefined;
-
-	if (typeof url === "string" && (type === undefined || type === "http" || type === "streamable-http")) {
-		if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) return undefined;
-		if (raw.headers !== undefined && !isStringRecord(raw.headers)) return undefined;
-		if (!isValidOAuth(raw.oauth)) return undefined;
-		if (!isValidAuth(raw.auth, url)) return undefined;
-	} else if (typeof command === "string" && (type === undefined || type === "stdio")) {
-		if (raw.args !== undefined && !(Array.isArray(raw.args) && raw.args.every((arg) => typeof arg === "string"))) {
-			return undefined;
-		}
-		if (raw.env !== undefined && !isStringRecord(raw.env)) return undefined;
-		if (raw.cwd !== undefined && typeof raw.cwd !== "string") return undefined;
-	} else {
+	if (kind === "http" && typeof resolved.url === "string" && !isValidAuth(resolved.auth, resolved.url)) {
 		return undefined;
 	}
 
 	return {
-		raw,
-		...(raw.enabled === undefined ? {} : { enabled: raw.enabled }),
+		raw: resolved,
+		...(typeof resolved.enabled === "boolean" ? { enabled: resolved.enabled } : {}),
 		...(exposure === undefined ? {} : { exposure }),
 		...(toolExposure === undefined ? {} : { toolExposure }),
 	};
 }
 
-function loadEffectiveMcpConfig(cwd: string, projectTrusted: boolean): {
+function loadEffectiveMcpConfig(cwd: string, projectTrusted: boolean, piMcp?: PiMcpModule): {
 	autoEnableCodemode: boolean;
 	servers: Map<string, EffectiveServerConfig>;
 } {
 	const servers = new Map<string, EffectiveServerConfig>();
 	let autoEnableCodemode: boolean | undefined;
+	const namespaceOf = piMcp?.mcpNamespace ?? fallbackMcpNamespace;
+	const isOverride =
+		piMcp?.isMcpServerOverride ??
+		((entry: JsonObject) => entry.command === undefined && entry.url === undefined && entry.type === undefined);
 
 	const mergeFile = (path: string, scope: "global" | "project") => {
 		const file = readMcpJsonRuntime(path);
@@ -204,18 +205,18 @@ function loadEffectiveMcpConfig(cwd: string, projectTrusted: boolean): {
 		if (!isPlainObject(mcpServers)) return;
 		for (const [name, raw] of Object.entries(mcpServers)) {
 			if (!isPlainObject(raw)) continue;
-			if (scope === "project" && isProjectOverride(raw)) {
+			if (scope === "project" && isOverride(raw)) {
 				const base = servers.get(name);
 				if (!base) continue;
 				if (Object.keys(raw).some((key) => !PROJECT_OVERRIDE_KEYS.has(key))) continue;
-				const merged = parseServerConfig(name, { ...base.raw, ...raw });
+				const merged = parseServerConfig(name, { ...base.raw, ...raw }, piMcp);
 				if (merged) servers.set(name, merged);
 				continue;
 			}
-			const parsed = parseServerConfig(name, raw);
+			const parsed = parseServerConfig(name, raw, piMcp);
 			if (!parsed) continue;
-			if (scope === "project" && "url" in raw && Boolean(raw.auth)) continue;
-			const clash = [...servers.keys()].find((other) => other !== name && mcpNamespace(other) === mcpNamespace(name));
+			if (scope === "project" && "url" in parsed.raw && Boolean(parsed.raw.auth)) continue;
+			const clash = [...servers.keys()].find((other) => other !== name && namespaceOf(other) === namespaceOf(name));
 			if (clash) continue;
 			servers.set(name, parsed);
 		}
@@ -239,13 +240,20 @@ function hasIndirectExposure(config: { enabled?: boolean; exposure?: string; too
 	return exposures.has("codemode") || exposures.has("deferred");
 }
 
-function hasSearchableIndirectMcpTools(pi: ExtensionAPI, configuredServers: Map<string, EffectiveServerConfig>): boolean {
+function hasSearchableIndirectMcpTools(
+	pi: ExtensionAPI,
+	configuredServers: Map<string, EffectiveServerConfig>,
+	piMcp?: PiMcpModule,
+): boolean {
+	const namespaceOf = piMcp?.mcpNamespace ?? fallbackMcpNamespace;
+	const isDeclarable = piMcp?.isMcpInputSchemaDeclarable ?? fallbackIsMcpInputSchemaDeclarable;
+
 	for (const config of configuredServers.values()) {
 		if (hasIndirectExposure(config)) return true;
 	}
-	const configuredNamespaces = new Set([...configuredServers.keys()].map(mcpNamespace));
+	const configuredNamespaces = new Set([...configuredServers.keys()].map(namespaceOf));
 	for (const registered of pi.getMcpServers()) {
-		if (configuredNamespaces.has(mcpNamespace(registered.name))) continue;
+		if (configuredNamespaces.has(namespaceOf(registered.name))) continue;
 		if (hasIndirectExposure(registered.config as EffectiveServerConfig)) return true;
 	}
 	return pi
@@ -254,7 +262,7 @@ function hasSearchableIndirectMcpTools(pi: ExtensionAPI, configuredServers: Map<
 			(tool) =>
 				isMcpToolName(tool.name) &&
 				(tool.exposure === "codemode" || tool.exposure === "deferred") &&
-				isMcpInputSchemaDeclarable(tool.parameters),
+				isDeclarable(tool.parameters),
 		);
 }
 
@@ -289,7 +297,7 @@ function hasBuiltinMcpExtension(pi: ExtensionAPI): boolean {
 	return pi.getCommands().some((command) => command.name === "mcp" && command.sourceInfo?.path === "builtin:mcp");
 }
 
-function ensureToolSearchFallback(pi: ExtensionAPI, ctx: ExtensionContext): void {
+function ensureToolSearchFallback(pi: ExtensionAPI, ctx: ExtensionContext, piMcp?: PiMcpModule): void {
 	if (!hasBuiltinMcpExtension(pi)) return;
 
 	const tools = pi.getAllTools();
@@ -301,18 +309,19 @@ function ensureToolSearchFallback(pi: ExtensionAPI, ctx: ExtensionContext): void
 	if (isToolSearchOptedOutInSettings(pi)) return;
 
 	const hasCodemode = hasReachingTool(CODEMODE_TOOL);
-	const effective = loadEffectiveMcpConfig(ctx.cwd, ctx.isProjectTrusted());
+	const effective = loadEffectiveMcpConfig(ctx.cwd, ctx.isProjectTrusted(), piMcp);
 	// When the user explicitly opted into autoEnableCodemode (and codemode is available),
 	// let Pi's built-in MCP extension activate codemode instead of activating tool_search.
 	if (effective.autoEnableCodemode && hasCodemode) return;
 
-	if (!hasSearchableIndirectMcpTools(pi, effective.servers)) return;
+	if (!hasSearchableIndirectMcpTools(pi, effective.servers, piMcp)) return;
 	pi.setActiveTools([...active, TOOL_SEARCH_TOOL]);
 }
 
-export default function mcpDefaults(pi: ExtensionAPI): void {
+export default async function mcpDefaults(pi: ExtensionAPI): Promise<void> {
 	// Persist before built-in MCP reads mcp.json on session_start (works regardless of load order).
 	applyPresetDefault(mcpAutoEnableCodemodeDisabled, process.cwd());
+	const piMcp = await loadPiMcp();
 
 	let watchingMcpChanges = false;
 
@@ -320,21 +329,21 @@ export default function mcpDefaults(pi: ExtensionAPI): void {
 		if (!ctx.isProjectTrusted()) {
 			ensureGlobalMcpAutoEnableCodemodeDefault();
 		}
-		// Subscribe to late `pi.registerMcpServer()` updates only when an MCP
-		// connector is loaded; subscribing unconditionally would suppress Pi's
+		// Subscribe to late `pi.registerMcpServer()` updates only when built-in MCP
+		// is loaded; subscribing unconditionally would suppress Pi's
 		// `register_mcp_server` error when `-builtin:mcp` is disabled. Because
 		// this extension sits before `builtin:mcp` in the runner, our handler
 		// activates `tool_search` before built-in MCP checks reachability.
 		if (!watchingMcpChanges && hasBuiltinMcpExtension(pi)) {
 			watchingMcpChanges = true;
 			pi.on("mcp_servers_change", (_changeEvent, changeCtx) => {
-				ensureToolSearchFallback(pi, changeCtx);
+				ensureToolSearchFallback(pi, changeCtx, piMcp);
 			});
 		}
-		ensureToolSearchFallback(pi, ctx);
+		ensureToolSearchFallback(pi, ctx, piMcp);
 	});
 
 	pi.on("before_agent_start", (_event, ctx) => {
-		ensureToolSearchFallback(pi, ctx);
+		ensureToolSearchFallback(pi, ctx, piMcp);
 	});
 }
