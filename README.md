@@ -10,7 +10,7 @@
 
 本 preset 要求 Pi `>=1.4.0`。`pi-context-view` 的 `/context` 需要 `>=1.3`。`pi-btw` 0.7 起要求 `>=0.85.1`。`pi-web-access` 0.44 起要求 Node `>=22.19.0`。
 
-macOS 上 `pi-readseek` 0.15 起已将 `libcurl`/`openssl` 随二进制以 `@loader_path/` 自打包，不再需要额外 `brew install` 依赖库。preset 的 readseek adapter 仍会在启动时读取二进制的 Mach-O load commands，校验 `@loader_path/` 同级动态库及任意非系统绝对路径动态库：若有缺失，就不注册任何 readseek 工具（包括已持久化的 `overrideTools` 接管），`read`/`edit`/`write` 保持 Pi built-ins，并在 session 开始时给出 warning（若缺失 Homebrew 路径则附带 `brew install` 命令）；补齐后 `/reload` 即恢复（遵循 `READSEEK_BINARY` 覆盖）。
+macOS 上 `pi-readseek` 0.15 起已将 `libcurl`/`openssl` 随二进制以 `@loader_path/` 自打包，不再需要额外 `brew install` 依赖库。preset 的 readseek adapter 仍会在启动时读取二进制的 Mach-O load commands，沿真实路径递归校验 `@loader_path/` 同级动态库（含间接依赖如 `libssl.3.dylib`）及任意非系统绝对路径动态库：若有缺失，就不注册任何 readseek 工具（包括已持久化的 `overrideTools` 接管），`read`/`edit`/`write` 保持 Pi built-ins，并在 session 开始时给出 warning（若缺失 Homebrew 路径则附带 `brew install` 命令）；补齐后 `/reload` 即恢复（遵循 `READSEEK_BINARY` 覆盖及符号链接）。
 
 `pi-readseek` 0.15 起通过 Pi 内置 MCP 暴露代码导航工具（`mcp__readseek__def`、`mcp__readseek__refs`、`mcp__readseek__search`），需要保持 Pi 内置 MCP 处于启用状态。
 
@@ -220,7 +220,7 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - pi-subagents：关闭其 `SubagentWorkflow`，避免每次启动出现 workflow 冲突 warning（见 [tintinweb/pi-subagents#283](https://github.com/tintinweb/pi-subagents/issues/283)）；设为 `true` 可强制两套 workflow 并存，不推荐
 - Workflow 关键词触发关闭不影响 `/workflows` 及已保存 workflow 的 slash commands
 - pi-plan-mode：没有这个默认值时，Plan 的自动策略只放行 Pi 原生 `read`/`grep`/`find`/`ls` 与受限 `bash`/`powershell`，而 `read`/`grep`/`find` 已被 readseek/FFF 取代，`/plan` 会拒绝这些检查工具。编辑类工具始终被拦截。会话内用 `/plan tools` 选择的工具优先于该默认值
-- pi-plan-mode 只读 `<Pi agent 目录>` 下的设置，没有 project 级覆盖层。preset 只写 `<Pi agent 目录>/pi-plan-mode.json`，且只在它是一个普通文件或还不存在时写；若该路径是符号链接（pi-plan-mode 用 `O_NOFOLLOW` 打开，本来就会忽略它）或只有旧的 `<Pi agent 目录>/plan-mode.json`，preset 一个字节都不写，旧文件继续生效。managed draft 需要 automatic 工具选择，并且 Pi 原生 `read`/`write`/`edit` 都处于激活状态；preset 写入的是显式工具列表，所以即使恢复了原生工具也不会开 draft，想要 draft 时在 `/plan tools` 里选
+- pi-plan-mode 只读 `<Pi agent 目录>` 下的设置，没有 project 级覆盖层。preset 只写 `<Pi agent 目录>/pi-plan-mode.json`，且只在它是一个普通文件或还不存在时写；若该路径是符号链接（pi-plan-mode 用 `O_NOFOLLOW` 打开，本来就会忽略它）或只有旧的 `<Pi agent 目录>/plan-mode.json`，preset 一个字节都不写，旧文件继续生效。从旧版 preset 升级时，若普通文件 `pi-plan-mode.json` 的 `defaultPlanTools` 仍包含已下线的 `readSeek_def`/`_refs`/`_search`，preset 会将其就地替换为对应的 `mcp__readseek__*` 名称并保留其余配置与显式自定义（如 `[]`）。managed draft 需要 automatic 工具选择，并且 Pi 原生 `read`/`write`/`edit` 都处于激活状态；preset 写入的是显式工具列表，所以即使恢复了原生工具也不会开 draft，想要 draft 时在 `/plan tools` 里选
 - 修改上述配置后运行 `/reload`
 
 ## Preset maintenance skill
@@ -239,10 +239,10 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - 工具 prompt guidelines 不出现重复的 `name: name:` 前缀，`readSeek_grep` 不提示优先于 `grep`
 - `PERSISTED_PRESET_DEFAULTS` 中每个默认值：全新安装时写入并生效（`read/edit/write` 归 readseek，`grep/find` 归 FFF）；已有显式值（全局、项目级、`PI_FFF_MODE`）时不覆盖、不写全局文件，且显式选择真正生效；同文件其他字段保留；格式损坏的配置文件原样不动
 - `pi-tasks` 与 `pi-subagents` 的 RPC 协议版本匹配
-- readseek 在临时文件上执行 read → anchored edit → write 与 `mcp__readseek__def` 导航，以及 macOS dylib 检测与 `otool -L` 一致（涵盖 `@loader_path/` 同级库与 Homebrew 路径）
-- readseek 二进制缺少 `@loader_path/` 同级库、且已持久化 `overrideTools` 时，readseek 不注册任何工具，built-in `read` 仍可用，设置文件不被改写
+- readseek 在临时文件上执行 read → anchored edit → write 与 `mcp__readseek__def` 导航，以及 macOS dylib 检测与 `otool -L` 一致（涵盖直接与间接 `@loader_path/` 同级库、符号链接 `READSEEK_BINARY` 与 Homebrew 路径）
+- readseek 部分安装缺少间接 `@loader_path/libssl.3.dylib`、且已持久化 `overrideTools` 时，readseek 不注册任何工具，built-in `read` 仍可用，设置文件不被改写
 - TUI 模式下 footer、editor chrome、working indicator 只由 `pi-everforest-tui` 设置，header 只由 `custom-header.ts` 设置，终端标题只由 `pi-autoname` 设置
-- `/plan start` 后 `read`、`readSeek_tree`、`mcp__readseek__def`、`grep`、只读 `bash` 被放行，`edit` 与 `touch` 被 Plan 自身策略拦截；显式 `defaultPlanTools: []`（canonical 或只存在的旧 `plan-mode.json`）照常生效且不被 preset 遮蔽
+- 立即执行 `/plan start`（MCP 尚未就绪）并在真实 turn 边界解析后，`read`、`readSeek_tree`、`mcp__readseek__def`、`grep`、只读 `bash` 被放行，`edit` 与 `touch` 被 Plan 自身策略拦截；旧版持久化 `readSeek_def`/`_refs`/`_search` 自动迁移为 `mcp__readseek__*` 并保留无关键；显式 `defaultPlanTools: []`（canonical 或只存在的旧 `plan-mode.json`）照常生效且不被 preset 遮蔽
 - 启动 Pi 时显式设置的 `PI_CACHE_RETENTION=short` 不被 cache-optimizer 改成 long；cc-safety-net 的审计日志写在场景自己的临时 HOME，不写调用方的 `CC_SAFETY_NET_AUDIT_HOME`
 - cc-safety-net 拦截 `git reset --hard`、`rm -rf ~`、`bash -c 'git push --force …'`，放行 `git status`、`ls`、`rm -rf ./build`
 - 带自定义 proxy model 的 `models.json` 在 TUI 启动（cache-optimizer 加载）后逐字节不变

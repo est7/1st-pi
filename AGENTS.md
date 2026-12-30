@@ -48,7 +48,7 @@ There is currently no repository-level compiler, linter, formatter, or unit test
 | Action | Command |
 |---|---|
 | Install dependencies | `npm install` |
-| Trial local preset | `pi --no-extensions -e .` |
+| Trial local preset | `pi --no-extensions -e builtin:mcp -e .` |
 | Trial a single extension | `pi --no-extensions -e ./extensions/path.ts` |
 | Reload during interactive development | `/reload` |
 | Synchronize vendored resources | `npm run sync:resources` |

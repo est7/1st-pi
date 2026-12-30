@@ -180,6 +180,42 @@ function planModeToolNames(file: JsonObject | undefined): string[] | undefined {
   return Array.isArray(tools) ? (tools as string[]) : undefined;
 }
 
+const RETIRED_PLAN_MODE_TOOLS: Readonly<Record<string, string>> = {
+  readSeek_def: "mcp__readseek__def",
+  readSeek_refs: "mcp__readseek__refs",
+  readSeek_search: "mcp__readseek__search",
+};
+
+/**
+ * pi-readseek 0.15 moved def/refs/search to Pi's built-in MCP server
+ * (`mcp__readseek__*`). Existing regular `pi-plan-mode.json` files that still
+ * list the retired CLI names are translated in place while preserving every
+ * other tool entry and setting; legacy `plan-mode.json`, symlinks, non-regular
+ * entries, malformed files, and lists without those retired names stay untouched.
+ */
+export function migrateRetiredPlanModeTools(): void {
+  try {
+    const file = planModeRegularFile("pi-plan-mode.json");
+    if (!file) return;
+    const current = readJsonObject(file);
+    const tools = planModeToolNames(current);
+    if (!current || !tools) return;
+    if (!tools.some((name) => typeof name === "string" && Object.hasOwn(RETIRED_PLAN_MODE_TOOLS, name))) return;
+
+    const migrated: string[] = [];
+    for (const tool of tools) {
+      const next =
+        typeof tool === "string" && Object.hasOwn(RETIRED_PLAN_MODE_TOOLS, tool)
+          ? RETIRED_PLAN_MODE_TOOLS[tool]
+          : tool;
+      if (!migrated.includes(next)) migrated.push(next);
+    }
+    mergeJsonObject(file, (latest) => ({ ...latest, defaultPlanTools: migrated }));
+  } catch {
+    // Non-fatal: pi-plan-mode keeps its own handling for broken config files.
+  }
+}
+
 /** Every persisted preset default; smoke derives its fresh and preserve cases from this list. */
 export const PERSISTED_PRESET_DEFAULTS: readonly PersistedPresetDefault[] = [
   subagentsWorkflowsDisabled,

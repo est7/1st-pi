@@ -135,13 +135,17 @@ async function recordingTuiContext() {
   return { ui, calls };
 }
 
-/** Starts `/plan` in a TUI session and returns a tool_call probe that reports Plan's verdict. */
-async function startPlan(cwd, waitToolNames = []) {
+/** Starts `/plan` immediately (before MCP finishes connecting), then runs Pi's turn boundary so pending direct MCP tools connect and resolve Plan's policy. */
+async function startPlan(cwd) {
   const { ui } = await recordingTuiContext();
   const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
-  if (waitToolNames.length > 0) await waitForTools(session, waitToolNames);
   await session.prompt("/plan start");
-  return (toolName, input) => session.extensionRunner.emitToolCall({ type: "tool_call", toolName, toolCallId: `smoke-${toolName}-${JSON.stringify(input)}`, input });
+  await session.extensionRunner.emitBeforeAgentStart({ messageType: "user", prompt: "inspect" }, { sections: {} });
+  await session.extensionRunner.emitContext([]);
+  return {
+    session,
+    call: (toolName, input) => session.extensionRunner.emitToolCall({ type: "tool_call", toolName, toolCallId: `smoke-${toolName}-${JSON.stringify(input)}`, input }),
+  };
 }
 
 const text = (result) => result.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
@@ -213,8 +217,30 @@ const scenarios = {
     for (const name of ["grep", "read"]) {
       if (owner(name) !== `builtin:${name}`) failures.push(`explicit choice ignored: ${name} owned by ${owner(name)}`);
     }
-    const planned = await (await startPlan(cwd))("ls", { path: cwd });
+    const planned = await (await startPlan(cwd)).call("ls", { path: cwd });
     if (!planned?.block) failures.push("explicit defaultPlanTools [] ignored: Plan allowed ls");
+    return { failures };
+  },
+
+  // Upgrading from v0.6.2's persisted defaultPlanTools translates the three retired
+  // readSeek_def/refs/search names to mcp__readseek__* while preserving unrelated keys.
+  async planModeUpgrade({ cwd }) {
+    const failures = [];
+    const agentDir = process.env.PI_CODING_AGENT_DIR;
+    const { session, call } = await startPlan(cwd);
+    const saved = readJson(join(agentDir, "pi-plan-mode.json"));
+    if (saved.thinkingLevel !== "low") failures.push(`unrelated thinkingLevel lost: ${JSON.stringify(saved)}`);
+    for (const retired of ["readSeek_def", "readSeek_refs", "readSeek_search"]) {
+      if (saved.defaultPlanTools?.includes(retired)) failures.push(`retired ${retired} left in pi-plan-mode.json`);
+    }
+    for (const migrated of ["mcp__readseek__def", "mcp__readseek__refs", "mcp__readseek__search"]) {
+      if (!saved.defaultPlanTools?.includes(migrated)) failures.push(`missing migrated ${migrated} in pi-plan-mode.json`);
+    }
+    if (!session.getAllTools().some((t) => t.name === "mcp__readseek__def")) {
+      failures.push("mcp__readseek__def was not registered after before_agent_start");
+    }
+    const result = await call("mcp__readseek__def", { name: "greet" });
+    if (result?.block) failures.push(`upgraded Plan mode blocked mcp__readseek__def: ${result.reason}`);
     return { failures };
   },
 
@@ -357,7 +383,10 @@ const scenarios = {
   async planMode({ cwd }) {
     const failures = [];
     writeFileSync(join(cwd, "sample.ts"), "export const greet = 1;\n");
-    const call = await startPlan(cwd, ["mcp__readseek__def"]);
+    const { session, call } = await startPlan(cwd);
+    if (!session.getAllTools().some((t) => t.name === "mcp__readseek__def")) {
+      failures.push("mcp__readseek__def did not register after /plan start + before_agent_start");
+    }
     for (const [toolName, input] of [
       ["read", { path: join(cwd, "sample.ts") }],
       ["readSeek_tree", { path: cwd }],
@@ -433,7 +462,8 @@ const scenarios = {
       if (JSON.stringify(universal?.linked) !== JSON.stringify(otool("/bin/ls"))) failures.push("universal /bin/ls dylibs differ from otool -L");
     }
 
-    // Pretend bundled `@loader_path/` dylibs are gone; system and @rpath names are never checked on disk.
+    // Pretend bundled `@loader_path/` dylibs (direct and transitive libssl) are gone;
+    // system and @rpath names are never checked on disk.
     const binaryDir = dirname(actual.binary);
     const loaderDylibs = actual.linked.filter((l) => l.startsWith("@loader_path/"));
     if (loaderDylibs.length === 0) failures.push("expected readseek to link bundled @loader_path/ dylibs");
@@ -443,6 +473,23 @@ const scenarios = {
       failures.push(`missing returned ${JSON.stringify(simulated?.missing)}`);
     }
     if (!simulated?.warning?.includes("Missing:")) failures.push("warning lacks missing @loader_path dylib details");
+
+    // Transitive `@loader_path/libssl.3.dylib` linked by libcurl.4.dylib.
+    const libsslPath = join(binaryDir, "libssl.3.dylib");
+    const transitiveMissing = diagnoseReadseekDylibs({ binary: actual.binary, exists: (p) => p !== libsslPath });
+    if (!transitiveMissing?.missing.includes("@loader_path/libssl.3.dylib")) {
+      failures.push(`transitive missing libssl not detected: ${JSON.stringify(transitiveMissing?.missing)}`);
+    }
+
+    // Valid symlinked READSEEK_BINARY in an otherwise empty directory resolves @loader_path against the target.
+    const symlinkDir = join(process.env.HOME, "symlink-bin");
+    mkdirSync(symlinkDir, { recursive: true });
+    const symlinkBinary = join(symlinkDir, "readseek");
+    symlinkSync(actual.binary, symlinkBinary);
+    const symlinkDiag = diagnoseReadseekDylibs({ binary: symlinkBinary });
+    if (!symlinkDiag || symlinkDiag.missing.length > 0 || symlinkDiag.warning) {
+      failures.push(`valid READSEEK_BINARY symlink falsely flagged: ${JSON.stringify(symlinkDiag)}`);
+    }
 
     // Verify Homebrew formula reporting on a temporary copy patched to link a missing brew dylib.
     const brewBinary = join(process.env.HOME, "readseek-brew-check");
@@ -523,6 +570,10 @@ const setups = {
   tui: () => {},
   reload: () => {},
   planMode: () => {},
+  planModeUpgrade: (agentDir) => writeJson(join(agentDir, "pi-plan-mode.json"), {
+    thinkingLevel: "low",
+    defaultPlanTools: ["read", "readSeek_tree", "readSeek_grep", "readSeek_def", "readSeek_refs", "readSeek_search", "grep", "find", "ls", "bash"],
+  }),
   planModeLegacy: (agentDir) => writeJson(join(agentDir, "plan-mode.json"), LEGACY_PLAN_MODE),
   // The Plan settings entry is a symlink to an inert FIFO; nothing may open it.
   // mkfifo is POSIX-only: without it the scenario reports skipped, not failed.
@@ -545,8 +596,9 @@ const setups = {
     providers: { proxy: { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "x", models: [{ id: "smoke-model" }] } },
   }),
   dylibs: () => {},
-  // A copy of the real binary without its bundled `@loader_path/` dylibs,
-  // plus the overrideTools array an earlier healthy preset already persisted.
+  // A partial install with the binary and its direct `@loader_path/` dylibs
+  // (libcurl, libcrypto) present but transitive libssl.3.dylib missing, plus the
+  // overrideTools array an earlier healthy preset already persisted.
   brokenReadseek: (_agentDir, _cwd, home) => {
     if (process.platform !== "darwin") return;
     writeJson(join(home, ".pi/agent/settings.json"), { readseek: { overrideTools: ["read", "edit", "write"] } });
@@ -554,10 +606,13 @@ const setups = {
     const requireFromReadseek = createRequire(requireFromRoot.resolve("pi-readseek"));
     const metaDir = dirname(requireFromReadseek.resolve("@jarkkojs/readseek/package.json"));
     const platformJson = requireFromReadseek.resolve(`@jarkkojs/readseek-darwin-${process.arch}/package.json`, { paths: [metaDir] });
-    const source = join(dirname(platformJson), "bin", "readseek");
-    const binary = join(home, "readseek");
-    execFileSync("cp", [source, binary]);
-    return { READSEEK_BINARY: binary };
+    const sourceBinDir = join(dirname(platformJson), "bin");
+    const partialDir = join(home, "readseek-partial");
+    mkdirSync(partialDir, { recursive: true });
+    for (const file of ["readseek", "libcurl.4.dylib", "libcrypto.3.dylib"]) {
+      execFileSync("cp", [join(sourceBinDir, file), join(partialDir, file)]);
+    }
+    return { READSEEK_BINARY: join(partialDir, "readseek") };
   },
 };
 

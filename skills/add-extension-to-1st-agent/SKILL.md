@@ -78,7 +78,7 @@ git diff --check
 
 Then verify:
 
-1. local source: `pi --no-extensions -e .`
+1. local source: `pi --no-extensions -e builtin:mcp -e .` (include `-e builtin:codemode -e builtin:tool-search` when exercising MCP discovery)
 2. packed tarball installed into a fresh npm project with dependencies hoisted beside `1st-pi`
 3. Pi loading the installed `node_modules/1st-pi`
 4. no extension/tool/command conflicts
