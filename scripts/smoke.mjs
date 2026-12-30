@@ -244,6 +244,33 @@ const scenarios = {
     return { failures };
   },
 
+  // Migration must not grow an accepted <=64 KiB pi-plan-mode.json past upstream's
+  // 65,536-byte limit and cause pi-plan-mode to reject the user's whole settings file.
+  async planModeUpgradeOversize({ cwd }) {
+    const failures = [];
+    const settingsPath = join(process.env.PI_CODING_AGENT_DIR, "pi-plan-mode.json");
+    const before = readFileSync(settingsPath);
+    const warnings = [];
+    const { ui } = await recordingTuiContext();
+    ui.notify = (message, level) => { if (level === "warning" || level === "error") warnings.push(message); };
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+    await session.prompt("/plan start");
+    if (!readFileSync(settingsPath).equals(before)) failures.push("near-64KiB pi-plan-mode.json was rewritten past upstream byte cap");
+    if (warnings.some((w) => /65536|invalid|ignored/i.test(w))) failures.push(`upstream rejected settings after startup: ${warnings.join("; ")}`);
+    return { failures };
+  },
+
+  // Migration must leave invalid UTF-8 bytes in pi-plan-mode.json byte-for-byte
+  // untouched instead of decoding lossily into U+FFFD replacement text.
+  async planModeUpgradeInvalidUtf8({ cwd }) {
+    const failures = [];
+    const settingsPath = join(process.env.PI_CODING_AGENT_DIR, "pi-plan-mode.json");
+    const before = readFileSync(settingsPath);
+    await openSession(cwd);
+    if (!readFileSync(settingsPath).equals(before)) failures.push("invalid UTF-8 pi-plan-mode.json was rewritten");
+    return { failures };
+  },
+
   // A legacy <agentDir>/plan-mode.json is pi-plan-mode's settings while the canonical
   // file is missing: the preset must not create a canonical file that shadows it.
   async planModeLegacy({ cwd }) {
@@ -574,6 +601,34 @@ const setups = {
     thinkingLevel: "low",
     defaultPlanTools: ["read", "readSeek_tree", "readSeek_grep", "readSeek_def", "readSeek_refs", "readSeek_search", "grep", "find", "ls", "bash"],
   }),
+  planModeUpgradeOversize: (agentDir) => {
+    const base = {
+      thinkingLevel: "low",
+      defaultPlanTools: ["read", "readSeek_tree", "readSeek_grep", "readSeek_def", "readSeek_refs", "readSeek_search", "grep", "find", "ls", "bash"],
+      extra: "",
+    };
+    const overhead = Buffer.byteLength(`${JSON.stringify(base, null, 2)}\n`, "utf8");
+    // 65,520 bytes: accepted by upstream (<= 65,536), while expanding the three
+    // retired tool names to mcp__readseek__* would exceed 65,536 bytes.
+    base.extra = "x".repeat(65_520 - overhead);
+    writeJson(join(agentDir, "pi-plan-mode.json"), base);
+  },
+  planModeUpgradeInvalidUtf8: (agentDir) => {
+    const path = join(agentDir, "pi-plan-mode.json");
+    mkdirSync(dirname(path), { recursive: true });
+    const raw = Buffer.from(
+      `${JSON.stringify({
+        thinkingLevel: "low",
+        defaultPlanTools: ["read", "readSeek_tree", "readSeek_grep", "readSeek_def", "readSeek_refs", "readSeek_search", "grep", "find", "ls", "bash"],
+        note: "__BAD_UTF8__",
+      }, null, 2)}\n`,
+      "utf8",
+    );
+    const marker = Buffer.from("__BAD_UTF8__", "utf8");
+    const idx = raw.indexOf(marker);
+    const broken = Buffer.concat([raw.subarray(0, idx), Buffer.from([0xff]), raw.subarray(idx + marker.length)]);
+    writeFileSync(path, broken);
+  },
   planModeLegacy: (agentDir) => writeJson(join(agentDir, "plan-mode.json"), LEGACY_PLAN_MODE),
   // The Plan settings entry is a symlink to an inert FIFO; nothing may open it.
   // mkfifo is POSIX-only: without it the scenario reports skipped, not failed.

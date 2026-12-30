@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -145,7 +145,7 @@ export const planModeToolsDefault: PersistedPresetDefault<string[]> = {
   read: () => {
     const canonical = planModeRegularFile("pi-plan-mode.json");
     const file = canonical ?? planModeRegularFile("plan-mode.json");
-    return file === undefined ? undefined : planModeToolNames(readJsonObject(file));
+    return file === undefined ? undefined : planModeToolNames(readPlanModeJsonObject(file));
   },
   write: (value) => {
     const canonicalPath = join(getAgentDir(), "pi-plan-mode.json");
@@ -153,16 +153,63 @@ export const planModeToolsDefault: PersistedPresetDefault<string[]> = {
     // O_NOFOLLOW and nonblocking and keeps only regular files, while a plain read or
     // write of a FIFO would block Pi's startup.
     if (entryExists(canonicalPath)) {
-      return planModeRegularFile("pi-plan-mode.json") === undefined
-        ? false
-        : mergeJsonObject(canonicalPath, (current) => ({ ...current, defaultPlanTools: value }));
+      if (planModeRegularFile("pi-plan-mode.json") === undefined) return false;
+      const current = readPlanModeJsonObject(canonicalPath);
+      if (!current) return false;
+      return writePlanModeJsonObject(canonicalPath, { ...current, defaultPlanTools: value });
     }
     // A regular legacy file is the user's whole settings document; a canonical file
     // beside it would shadow it, so the preset leaves that case alone.
     if (planModeRegularFile("plan-mode.json") !== undefined) return false;
-    return mergeJsonObject(canonicalPath, (current) => ({ ...current, defaultPlanTools: value }));
+    return writePlanModeJsonObject(canonicalPath, { defaultPlanTools: value });
   },
 };
+
+const MAX_PLAN_MODE_SETTINGS_BYTES = 65_536;
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * Mirrors pi-plan-mode's bounded strict UTF-8 regular-file read: refuses
+ * non-regular entries, symlinks, files over 64 KiB, invalid UTF-8, BOM-prefixed
+ * text, and non-object JSON so files upstream rejects stay byte-for-byte untouched.
+ */
+function readPlanModeJsonObject(path: string): JsonObject | undefined {
+  let fd: number;
+  try {
+    const flags = constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0);
+    fd = openSync(path, flags);
+  } catch {
+    return undefined;
+  }
+  try {
+    const stats = fstatSync(fd);
+    if (!stats.isFile() || stats.size > MAX_PLAN_MODE_SETTINGS_BYTES) return undefined;
+    const buffer = Buffer.alloc(MAX_PLAN_MODE_SETTINGS_BYTES + 1);
+    let offset = 0;
+    while (offset < buffer.byteLength) {
+      const bytesRead = readSync(fd, buffer, offset, buffer.byteLength - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset > MAX_PLAN_MODE_SETTINGS_BYTES) return undefined;
+    const parsed: unknown = JSON.parse(STRICT_UTF8_DECODER.decode(buffer.subarray(0, offset)));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    return parsed as JsonObject;
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Writes a plan-mode JSON object only when serialized UTF-8 fits pi-plan-mode's 64 KiB limit. */
+function writePlanModeJsonObject(path: string, document: JsonObject): boolean {
+  const contents = `${JSON.stringify(document, null, 2)}\n`;
+  if (Buffer.byteLength(contents, "utf8") > MAX_PLAN_MODE_SETTINGS_BYTES) return false;
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, contents, "utf-8");
+  return true;
+}
 
 /** `path` under the agent dir when the entry itself is a regular file; undefined otherwise. */
 function planModeRegularFile(name: string): string | undefined {
@@ -191,13 +238,14 @@ const RETIRED_PLAN_MODE_TOOLS: Readonly<Record<string, string>> = {
  * (`mcp__readseek__*`). Existing regular `pi-plan-mode.json` files that still
  * list the retired CLI names are translated in place while preserving every
  * other tool entry and setting; legacy `plan-mode.json`, symlinks, non-regular
- * entries, malformed files, and lists without those retired names stay untouched.
+ * entries, invalid UTF-8, files whose migrated output would exceed upstream's
+ * 64 KiB cap, and lists without those retired names stay byte-for-byte untouched.
  */
 export function migrateRetiredPlanModeTools(): void {
   try {
     const file = planModeRegularFile("pi-plan-mode.json");
     if (!file) return;
-    const current = readJsonObject(file);
+    const current = readPlanModeJsonObject(file);
     const tools = planModeToolNames(current);
     if (!current || !tools) return;
     if (!tools.some((name) => typeof name === "string" && Object.hasOwn(RETIRED_PLAN_MODE_TOOLS, name))) return;
@@ -210,7 +258,7 @@ export function migrateRetiredPlanModeTools(): void {
           : tool;
       if (!migrated.includes(next)) migrated.push(next);
     }
-    mergeJsonObject(file, (latest) => ({ ...latest, defaultPlanTools: migrated }));
+    writePlanModeJsonObject(file, { ...current, defaultPlanTools: migrated });
   } catch {
     // Non-fatal: pi-plan-mode keeps its own handling for broken config files.
   }
