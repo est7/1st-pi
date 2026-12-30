@@ -314,9 +314,9 @@ type McpJsonFileResult =
 const STRICT_UTF8_BOM_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 /**
- * Reads an `mcp.json` file strictly enough to match Pi's own loader: refuses
- * non-regular files (such as FIFOs or dangling symlinks), invalid UTF-8,
- * malformed JSON, non-object roots, and non-object `mcpServers`.
+ * Reads an `mcp.json` file for persistence: refuses non-regular files (such as
+ * FIFOs or dangling symlinks), invalid UTF-8, malformed JSON, non-object roots,
+ * and non-object `mcpServers` so unreadable or lossy files stay byte-identical.
  */
 export function readMcpJsonFile(path: string): McpJsonFileResult {
   if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return { kind: "missing" };
@@ -324,6 +324,27 @@ export function readMcpJsonFile(path: string): McpJsonFileResult {
     const stats = statSync(path);
     if (!stats.isFile()) return { kind: "invalid" };
     const text = STRICT_UTF8_BOM_DECODER.decode(readFileSync(path));
+    const parsed: unknown = JSON.parse(text);
+    if (!isPlainObject(parsed)) return { kind: "invalid" };
+    if (parsed.mcpServers !== undefined && !isPlainObject(parsed.mcpServers)) return { kind: "invalid" };
+    const indent = (/^([ \t]+)\S/m.exec(text)?.[1]) || "  ";
+    return { kind: "ok", object: parsed, indent };
+  } catch {
+    return { kind: "invalid" };
+  }
+}
+
+/**
+ * Reads an `mcp.json` file for runtime discovery decisions using the same
+ * UTF-8 decoding (`readFileSync(..., "utf8")` + BOM strip) as Pi's built-in
+ * MCP loader, while still refusing non-regular files (e.g. FIFOs).
+ */
+export function readMcpJsonRuntime(path: string): McpJsonFileResult {
+  if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return { kind: "missing" };
+  try {
+    const stats = statSync(path);
+    if (!stats.isFile()) return { kind: "invalid" };
+    const text = readFileSync(path, "utf-8").replace(/^\uFEFF/, "");
     const parsed: unknown = JSON.parse(text);
     if (!isPlainObject(parsed)) return { kind: "invalid" };
     if (parsed.mcpServers !== undefined && !isPlainObject(parsed.mcpServers)) return { kind: "invalid" };

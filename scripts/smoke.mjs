@@ -49,6 +49,7 @@ async function openSession(cwd, bindings = {}, options = {}) {
       { name: "codemode", factory: sdk.createCodemodeExtension(), replaceable: true, builtin: true },
       { name: "tool-search", factory: sdk.createToolSearchExtension(), replaceable: true, builtin: true },
       { name: "mcp", factory: sdk.createMcpExtension(), replaceable: true, builtin: true },
+      ...(options.extraExtensionFactories ?? []),
     ],
   });
   await resourceLoader.reload();
@@ -372,7 +373,6 @@ const scenarios = {
     const active = session.getActiveToolNames();
     if (active.includes("codemode")) failures.push("codemode was activated despite default autoEnableCodemode=false");
     if (!active.includes("tool_search")) failures.push("tool_search was not activated as fallback for indirect MCP tools");
-    if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected unreachable-MCP warning: ${warnings.join("; ")}`);
     if (!(await waitForTools(session, ["mcp__dummy__ping"]))) {
       failures.push("mock MCP server tool mcp__dummy__ping did not register within timeout");
     } else {
@@ -380,7 +380,107 @@ const scenarios = {
       const found = await searchTool.execute("ts1", { query: "ping" });
       if (!text(found).includes("mcp__dummy__ping")) failures.push(`tool_search did not load mcp__dummy__ping: ${text(found)}`);
       if (!session.getActiveToolNames().includes("mcp__dummy__ping")) failures.push("mcp__dummy__ping was not activated after tool_search");
+      const pingTool = session.state.tools.find((t) => t.name === "mcp__dummy__ping");
+      const pong = await pingTool.execute("p1", {});
+      if (pong.isError || !text(pong).includes("pong")) failures.push(`mcp__dummy__ping call failed: ${text(pong)}`);
     }
+    if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected unreachable-MCP warning: ${warnings.join("; ")}`);
+    return { failures };
+  },
+
+  // A direct MCP tool demoted to codemode because providers reject its parameter
+  // names cannot be loaded by tool_search; 1st-pi must not falsely activate
+  // tool_search for it while keeping codemode off under autoEnableCodemode=false.
+  async mcpDemotedDirectTool({ cwd }) {
+    const failures = [];
+    const { ui } = await recordingTuiContext();
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+    if (!(await waitForTools(session, ["mcp__dummy__ping"]))) {
+      return { failures: ["demoted MCP tool mcp__dummy__ping did not register within timeout"] };
+    }
+    await session.extensionRunner.emitBeforeAgentStart({ messageType: "user", prompt: "check" }, { sections: {} });
+    const active = session.getActiveToolNames();
+    if (active.includes("tool_search")) failures.push("tool_search was falsely activated for a non-declarable demoted MCP tool");
+    if (active.includes("codemode")) failures.push("codemode was activated despite autoEnableCodemode=false");
+    return { failures };
+  },
+
+  // Explicit `defaultTools: ["-tool_search"]` opts out of the tool_search fallback.
+  async mcpOptOutToolSearch({ cwd }) {
+    const failures = [];
+    const { ui } = await recordingTuiContext();
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+    if (session.getActiveToolNames().includes("tool_search")) failures.push("tool_search activated despite defaultTools: [\"-tool_search\"]");
+    if (session.getActiveToolNames().includes("codemode")) failures.push("codemode activated despite autoEnableCodemode=false");
+    return { failures };
+  },
+
+  // A global mcp.json with explicit autoEnableCodemode=false, a healthy server,
+  // and an invalid UTF-8 byte in an unrelated string stays byte-identical on
+  // disk while runtime discovery still matches Pi and activates tool_search.
+  async mcpInvalidUtf8Runtime({ cwd }) {
+    const failures = [];
+    const warnings = [];
+    const path = join(process.env.PI_CODING_AGENT_DIR, "mcp.json");
+    const before = readFileSync(path);
+    const { ui } = await recordingTuiContext();
+    ui.notify = (message, level) => { if (level === "warning" || level === "error") warnings.push(message); };
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+    if (!readFileSync(path).equals(before)) failures.push("invalid UTF-8 mcp.json was rewritten");
+    if (!(await waitForTools(session, ["mcp__dummy__ping"]))) failures.push("mcp__dummy__ping did not register");
+    const active = session.getActiveToolNames();
+    if (!active.includes("tool_search")) failures.push("tool_search did not activate for Pi-accepted mcp.json with invalid UTF-8 in unrelated string");
+    if (active.includes("codemode")) failures.push("codemode activated despite explicit autoEnableCodemode=false");
+    if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected warning: ${warnings.join("; ")}`);
+    return { failures };
+  },
+
+  // A rejected project entry (legacy `type: "sse"`) must not mask a valid global
+  // stdio server in the preset's runtime view.
+  async mcpInvalidProjectOverride({ cwd }) {
+    const failures = [];
+    const warnings = [];
+    const { ui } = await recordingTuiContext();
+    ui.notify = (message, level) => { if (level === "warning" || level === "error") warnings.push(message); };
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+    if (!session.getActiveToolNames().includes("tool_search")) failures.push("tool_search did not activate at session_start despite valid global server");
+    if (!(await waitForTools(session, ["mcp__dummy__ping"]))) failures.push("global dummy server did not connect");
+    if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected warning: ${warnings.join("; ")}`);
+    return { failures };
+  },
+
+  // Late `pi.registerMcpServer()` after startup must activate tool_search before
+  // built-in MCP's reachability check so no unreachable warning is shown.
+  async mcpLateRegistration({ cwd }) {
+    const failures = [];
+    const warnings = [];
+    const { ui } = await recordingTuiContext();
+    ui.notify = (message, level) => { if (level === "warning" || level === "error") warnings.push(message); };
+    const lateServer = { command: process.execPath, args: [join(process.env.HOME, "mock-mcp-server.mjs")] };
+    const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" }, {
+      extraExtensionFactories: [{
+        name: "late-mcp-test",
+        factory: (pi) => {
+          pi.registerCommand("register-late-mcp", {
+            description: "Register an indirect MCP server after startup",
+            handler: async () => { pi.registerMcpServer("late", lateServer); },
+          });
+        },
+      }],
+    });
+    if (session.getActiveToolNames().includes("tool_search")) failures.push("tool_search activated before any indirect server existed");
+    await session.prompt("/register-late-mcp");
+    if (!(await waitForTools(session, ["mcp__late__ping"]))) {
+      failures.push("late MCP server tool mcp__late__ping did not register within timeout");
+    } else {
+      if (!session.getActiveToolNames().includes("tool_search")) failures.push("tool_search did not activate on late MCP server registration");
+      if (session.getActiveToolNames().includes("codemode")) failures.push("codemode activated on late MCP server registration");
+      const found = await session.state.tools.find((t) => t.name === "tool_search").execute("ts-late", { query: "ping" });
+      if (!text(found).includes("mcp__late__ping")) failures.push(`tool_search did not find mcp__late__ping: ${text(found)}`);
+      const pong = await session.state.tools.find((t) => t.name === "mcp__late__ping").execute("p-late", {});
+      if (pong.isError || !text(pong).includes("pong")) failures.push(`late mcp__late__ping failed: ${text(pong)}`);
+    }
+    if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected unreachable warning on late registration: ${warnings.join("; ")}`);
     return { failures };
   },
 
@@ -677,6 +777,7 @@ const EXPLICIT = {
   "mcp.autoEnableCodemode": true,
 };
 const MOCK_MCP_SERVER = `import { createInterface } from "node:readline";
+const demoted = process.argv.includes("--demoted");
 const rl = createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   if (!line.trim()) return;
@@ -699,19 +800,27 @@ rl.on("line", (line) => {
         tools: [{
           name: "ping",
           description: "Ping diagnostic tool for smoke test",
-          inputSchema: { type: "object", properties: {} },
+          inputSchema: demoted
+            ? { type: "object", properties: { "bad name": { type: "string" } } }
+            : { type: "object", properties: {} },
         }],
       },
+    }) + "\\n");
+  } else if (msg.method === "tools/call") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { content: [{ type: "text", text: "pong" }] },
     }) + "\\n");
   } else if (msg.id !== undefined) {
     process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
   }
 });
 `;
-const writeMockMcpServer = (home) => {
+const writeMockMcpServer = (home, extraArgs = []) => {
   const path = join(home, "mock-mcp-server.mjs");
   writeFileSync(path, MOCK_MCP_SERVER);
-  return { command: process.execPath, args: [path] };
+  return { command: process.execPath, args: [path, ...extraArgs] };
 };
 const MALFORMED = "{ not json\n";
 // No defaultPlanTools: the preset would have something to add, and must not.
@@ -744,6 +853,33 @@ const setups = {
   },
   mcpFallback: (agentDir, _cwd, home) => {
     writeJson(join(agentDir, "mcp.json"), { mcpServers: { dummy: writeMockMcpServer(home) } });
+  },
+  mcpDemotedDirectTool: (agentDir, _cwd, home) => {
+    writeJson(join(agentDir, "mcp.json"), {
+      mcpServers: { dummy: { ...writeMockMcpServer(home, ["--demoted"]), exposure: "direct" } },
+    });
+  },
+  mcpOptOutToolSearch: (agentDir, _cwd, home) => {
+    writeJson(join(agentDir, "settings.json"), { defaultTools: ["-tool_search"] });
+    writeJson(join(agentDir, "mcp.json"), { mcpServers: { dummy: writeMockMcpServer(home) } });
+  },
+  mcpInvalidUtf8Runtime: (agentDir, _cwd, home) => {
+    const path = join(agentDir, "mcp.json");
+    mkdirSync(dirname(path), { recursive: true });
+    const raw = Buffer.from(
+      `${JSON.stringify({ autoEnableCodemode: false, note: "__BAD_UTF8__", mcpServers: { dummy: writeMockMcpServer(home) } }, null, 2)}\n`,
+      "utf8",
+    );
+    const marker = Buffer.from("__BAD_UTF8__", "utf8");
+    const idx = raw.indexOf(marker);
+    writeFileSync(path, Buffer.concat([raw.subarray(0, idx), Buffer.from([0xff]), raw.subarray(idx + marker.length)]));
+  },
+  mcpInvalidProjectOverride: (agentDir, cwd, home) => {
+    writeJson(join(agentDir, "mcp.json"), { mcpServers: { dummy: writeMockMcpServer(home) } });
+    writeJson(join(cwd, ".pi/mcp.json"), { mcpServers: { dummy: { type: "sse", url: "http://127.0.0.1:1/sse", enabled: false } } });
+  },
+  mcpLateRegistration: (_agentDir, _cwd, home) => {
+    writeMockMcpServer(home);
   },
   mcpExplicitAutoEnableCodemode: (agentDir, _cwd, home) => {
     writeJson(join(agentDir, "mcp.json"), { autoEnableCodemode: true, mcpServers: { dummy: writeMockMcpServer(home) } });
