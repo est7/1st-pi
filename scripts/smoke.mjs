@@ -889,15 +889,22 @@ const scenarios = {
       pathToFileURL(join(root, "node_modules/@earendil-works/pi-ai/dist/index.js")).href
     );
 
-    async function runGoalCase(label, cancelCompaction) {
+    async function runGoalCase(label, cancelCompaction, boundaryContinueAfterComplete = false) {
       let agentCalls = 0;
+      let reportRequests = 0;
       let compactAttempts = 0;
-      let compactBeforeGoalComplete = 0;
-      let goalCompleted = false;
+      let compactBeforeReport = 0;
+      let reportCompleted = false;
+      let goalCompleteExecuted = false;
       const settledAborted = [];
       const providerId = "smoke-goal-large";
       const modelId = "big-1m";
       const { ui } = await recordingTuiContext();
+      const messageText = (m) => {
+        if (typeof m?.content === "string") return m.content;
+        if (Array.isArray(m?.content)) return m.content.filter((b) => b?.type === "text").map((b) => b.text).join("\n");
+        return "";
+      };
       const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" }, {
         extraExtensionFactories: [{
           name: `goal-large-${label}`,
@@ -931,6 +938,8 @@ const scenarios = {
                 }
                 agentCalls++;
                 const step = agentCalls;
+                const isReportRequest = context.messages.some((m) => messageText(m).includes("<completed_objective>"));
+                if (isReportRequest) reportRequests++;
                 queueMicrotask(() => {
                   let content;
                   let stopReason = "stop";
@@ -953,9 +962,12 @@ const scenarios = {
                       arguments: { goal_id: activeGoalId, evidence: "Checked workspace via ls and verified goal completion." },
                     }];
                     stopReason = "toolUse";
-                    goalCompleted = true;
+                    goalCompleteExecuted = true;
+                  } else if (isReportRequest) {
+                    content = [{ type: "text", text: "Goal complete final report." }];
+                    reportCompleted = true;
                   } else {
-                    content = [{ type: "text", text: "Goal complete report." }];
+                    content = [{ type: "text", text: "Boundary continuation turn after goal_complete." }];
                   }
                   stream.push({
                     type: "done",
@@ -974,10 +986,26 @@ const scenarios = {
               const m = ctx.modelRegistry.find(providerId, modelId);
               if (m) await pi.setModel(m);
             });
+            if (boundaryContinueAfterComplete) {
+              let continued = false;
+              pi.on("agent_before_settle", () => {
+                if (!goalCompleteExecuted || continued) return;
+                continued = true;
+                return {
+                  entries: [{
+                    type: "custom_message",
+                    customType: "smoke-post-complete-drain",
+                    content: "Background completion delivered before settlement.",
+                    display: false,
+                  }],
+                  continue: true,
+                };
+              });
+            }
             pi.on("agent_settled", (e) => { settledAborted.push(e.aborted); });
             pi.on("session_before_compact", (_e, ctx) => {
               compactAttempts++;
-              if (!goalCompleted) compactBeforeGoalComplete++;
+              if (!reportCompleted) compactBeforeReport++;
               if (cancelCompaction) return { cancel: true };
               return {
                 compaction: {
@@ -998,8 +1026,9 @@ const scenarios = {
         stopReason: "stop", timestamp: Date.now() - 1000,
       });
 
+      const expectedCalls = boundaryContinueAfterComplete ? 5 : 4;
       await session.prompt("/goal verify large-context compaction coordination");
-      // Wait for pi-goal's deferred continuation, goal_complete, and final report to settle.
+      // Wait for pi-goal's deferred continuation, goal_complete, optional boundary turn, and final report to settle.
       const deadline = Date.now() + 10_000;
       while (Date.now() < deadline) {
         await session.waitForIdle();
@@ -1007,7 +1036,7 @@ const scenarios = {
           .filter((e) => e.type === "custom" && e.customType === "goal-state")
           .map((e) => e.data?.goal);
         const lastNonNullGoal = goalStates.filter(Boolean).at(-1);
-        if (lastNonNullGoal?.status === "complete" && goalStates.at(-1) === null && agentCalls >= 4 && session.isIdle) break;
+        if (lastNonNullGoal?.status === "complete" && goalStates.at(-1) === null && reportCompleted && agentCalls >= expectedCalls && session.isIdle) break;
         await new Promise((done) => setTimeout(done, 40));
       }
 
@@ -1015,19 +1044,26 @@ const scenarios = {
       const goalStates = branch.filter((e) => e.type === "custom" && e.customType === "goal-state").map((e) => e.data?.goal);
       const lastNonNullGoal = goalStates.filter(Boolean).at(-1);
       const continuations = branch.filter((e) => e.type === "custom_message" && e.customType === "pi-goal-continuation");
+      const summaryEntries = branch.filter((e) => e.type === "custom_message" && e.customType === "goal-summary");
+      const reportReplies = branch.filter((e) => e.type === "message" && e.message.role === "assistant" && messageText(e.message).includes("Goal complete final report."));
 
-      if (agentCalls < 4) failures.push(`${label}: expected >= 4 model requests through goal_complete + report, got ${agentCalls}`);
+      if (agentCalls !== expectedCalls) failures.push(`${label}: expected ${expectedCalls} model requests, got ${agentCalls}`);
+      if (reportRequests !== 1) failures.push(`${label}: expected 1 final-report provider request, got ${reportRequests}`);
+      if (summaryEntries.length !== 1) failures.push(`${label}: expected 1 goal-summary entry, got ${summaryEntries.length}`);
+      if (reportReplies.length !== 1) failures.push(`${label}: expected 1 final-report assistant reply, got ${reportReplies.length}`);
       if (lastNonNullGoal?.status !== "complete") failures.push(`${label}: expected last persisted Goal status=complete, got ${JSON.stringify(lastNonNullGoal?.status)}`);
       if (goalStates.at(-1) !== null) failures.push(`${label}: expected completed Goal to clear active goal-state to null, got ${JSON.stringify(goalStates.at(-1)?.status)}`);
       if (settledAborted.some(Boolean)) failures.push(`${label}: unexpected aborted settlement(s): ${JSON.stringify(settledAborted)}`);
       if (continuations.length !== 1) failures.push(`${label}: expected 1 pi-goal-continuation entry, got ${continuations.length}`);
-      if (compactBeforeGoalComplete !== 0) failures.push(`${label}: proactive compaction fired during active Goal handoff (${compactBeforeGoalComplete})`);
-      if (compactAttempts < 1) failures.push(`${label}: expected normal early compaction to resume once Goal completed, got ${compactAttempts}`);
+      if (compactBeforeReport !== 0) failures.push(`${label}: proactive compaction fired before final report completed (${compactBeforeReport})`);
+      if (compactAttempts < 1) failures.push(`${label}: expected normal early compaction to resume after final report, got ${compactAttempts}`);
       await closeActiveSessions();
     }
 
-    await runGoalCase("cancelled", true);
-    await runGoalCase("allowed", false);
+    await runGoalCase("cancelled", true, false);
+    await runGoalCase("allowed", false, false);
+    await runGoalCase("boundary-continue-cancelled", true, true);
+    await runGoalCase("boundary-continue-allowed", false, true);
     return { failures };
   },
 

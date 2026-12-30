@@ -181,6 +181,7 @@ export default function largeContextCompaction(pi: ExtensionAPI): void {
 	let disposed = false;
 	let compacting = false;
 	let lastTurnSucceeded = false;
+	let goalCompletedInRun = false;
 	let lastAttemptedLeafId: string | null | undefined;
 	let retryAfterTokens: number | undefined;
 	let activeCompactionResolve: (() => void) | undefined;
@@ -195,6 +196,7 @@ export default function largeContextCompaction(pi: ExtensionAPI): void {
 		sessionGeneration++;
 		compacting = false;
 		lastTurnSucceeded = false;
+		goalCompletedInRun = false;
 		lastAttemptedLeafId = undefined;
 		retryAfterTokens = undefined;
 		finishPendingCompactionWait();
@@ -276,8 +278,14 @@ export default function largeContextCompaction(pi: ExtensionAPI): void {
 
 	pi.on("session_tree", () => {
 		lastTurnSucceeded = false;
+		goalCompletedInRun = false;
 		lastAttemptedLeafId = undefined;
 		retryAfterTokens = undefined;
+	});
+
+	pi.on("before_agent_start", () => {
+		lastTurnSucceeded = false;
+		goalCompletedInRun = false;
 	});
 
 	pi.on("agent_start", () => {
@@ -295,7 +303,12 @@ export default function largeContextCompaction(pi: ExtensionAPI): void {
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
-		if (isFailedOrAbortedTurn(event) || isGoalCompletionTurn(event)) {
+		if (isGoalCompletionTurn(event)) {
+			if (!ctx.isIdle()) goalCompletedInRun = true;
+			lastTurnSucceeded = false;
+			return;
+		}
+		if (isFailedOrAbortedTurn(event)) {
 			lastTurnSucceeded = false;
 			return;
 		}
@@ -309,8 +322,9 @@ export default function largeContextCompaction(pi: ExtensionAPI): void {
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {
-		const shouldCheck = lastTurnSucceeded;
+		const shouldCheck = lastTurnSucceeded && !goalCompletedInRun;
 		lastTurnSucceeded = false;
+		goalCompletedInRun = false;
 		if (!shouldCheck) return;
 		if ((event as { aborted?: boolean }).aborted === true) return;
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
