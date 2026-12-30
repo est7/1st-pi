@@ -91,6 +91,7 @@
       "./extensions/packages/session-recap.ts",
       "./extensions/packages/tasks.ts",
       "./extensions/packages/subagents.ts",
+      "./extensions/large-context-compaction.ts",
       "./extensions/agent-post/index.ts"
     ],
     "skills": [

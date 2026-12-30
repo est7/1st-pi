@@ -223,6 +223,7 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - pi-plan-mode：没有这个默认值时，Plan 的自动策略只放行 Pi 原生 `read`/`grep`/`find`/`ls` 与受限 `bash`/`powershell`，而 `read`/`grep`/`find` 已被 readseek/FFF 取代，`/plan` 会拒绝这些检查工具。编辑类工具始终被拦截。会话内用 `/plan tools` 选择的工具优先于该默认值
 - pi-plan-mode 只读 `<Pi agent 目录>` 下的设置，没有 project 级覆盖层。preset 只写 `<Pi agent 目录>/pi-plan-mode.json`，且只在它是一个普通文件或还不存在时写；若该路径是符号链接（pi-plan-mode 用 `O_NOFOLLOW` 打开，本来就会忽略它）或只有旧的 `<Pi agent 目录>/plan-mode.json`，preset 一个字节都不写，旧文件继续生效。从旧版 preset 升级时，若普通文件 `pi-plan-mode.json` 的 `defaultPlanTools` 仍包含已下线的 `readSeek_def`/`_refs`/`_search`，preset 会将其就地替换为对应的 `mcp__readseek__*` 名称并保留其余配置与显式自定义（如 `[]`）。managed draft 需要 automatic 工具选择，并且 Pi 原生 `read`/`write`/`edit` 都处于激活状态；preset 写入的是显式工具列表，所以即使恢复了原生工具也不会开 draft，想要 draft 时在 `/plan tools` 里选
 - Pi 内置 MCP：未设置 `autoEnableCodemode` 时，preset 写入 `false` 到 `<Pi agent 目录>/mcp.json`（保留已有的 `mcpServers` 及其他字段，格式损坏、非法 UTF-8 或类型非法的文件原样不动），并在存在可声明的间接（`codemode`/`deferred`）MCP 工具且 `codemode` 未激活时自动激活 `tool_search` 兜底（包括运行期延迟注册的 MCP server）。因参数名不被 provider 接受而被 Pi 降级的工具只能经 `codemode` 调用，不会误启 `tool_search`。若希望默认启用 `codemode`，可在 `mcp.json` 显式设 `"autoEnableCodemode": true` 或启动时传 `--tools +codemode`；若想关闭 preset 的 `tool_search` 兜底，可在 `settings.json` 配置 `"defaultTools": ["-tool_search"]`（仅影响 preset 兜底；如需连同 Pi 内置 `deferred` server 的自动启用一并禁用，请在命令行传 `--exclude-tools tool_search`，Pi SDK 不向扩展暴露 CLI `--tools -tool_search` 修饰符）；移除 preset 后可按需删除 `mcp.json` 中的该字段
+- 大窗口自动压缩（`extensions/large-context-compaction.ts`，运行期默认，不写入配置文件）：当当前模型 `contextWindow >= 500_000` 且上下文使用量达到 `min(300_000, floor(contextWindow * 0.5))` 时，在 `turn_end` 标记并在本轮 `agent_settled`（未中止、空闲、无待发消息）内自动触发并等待 `ctx.compact()` 完成，避免 1M 窗口模型在默认 `reserveTokens = 16384` 下拖到 ~983k 才压缩导致长上下文退化或撞上 provider 1M 上限，同时不打断多轮工具调用、subagent、`/goal` 续跑或后续自动追问；内置防重入与压缩失败 +50k token 退避保护。只要用户在全局或受信任项目 `settings.json` 中显式配置了 `compaction.enabled: false`、`compaction.reserveTokens` 或对应 `<provider>/<id>` 的 `compaction.modelOverrides`，本扩展立即让位（针对其他模型的 `modelOverrides` 不影响当前大窗口模型）
 - 修改上述配置后运行 `/reload`
 
 ## Preset maintenance skill
@@ -249,6 +250,7 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - cc-safety-net 拦截 `git reset --hard`、`rm -rf ~`、`bash -c 'git push --force …'`，放行 `git status`、`ls`、`rm -rf ./build`
 - 带自定义 proxy model 的 `models.json` 在 TUI 启动（cache-optimizer 加载）后逐字节不变
 - MCP 默认关闭 `autoEnableCodemode`：配置间接 MCP server（含启动后延迟注册的 `pi.registerMcpServer()`）时自动写入 `autoEnableCodemode: false` 并启用 `tool_search` 兜底（无告警且可通过 `tool_search` 加载并调用工具）；被 Pi 降级的不可声明工具不误启 `tool_search`；显式 `autoEnableCodemode: true`、`--tools +codemode`、`defaultTools: ["-tool_search"]`、项目级覆盖、不可信项目隔离、非法 `type: "sse"` 覆盖及非法 UTF-8/类型配置均按预期保留
+- 大窗口模型自动压缩：1M 窗口多轮工具调用超过 300k 时在整轮 `agent_settled`（`aborted=false`）后触发一次压缩且不打断工具循环；500k 窗口在 249,999 不触发、250,000 触发；400k 模型不触发；取消/失败后按 +50k token 退避不死循环；显式 `compaction.enabled: false`、`compaction.reserveTokens` 与匹配的 `compaction.modelOverrides["<provider>/<id>"]` 均退出，其他模型的 `modelOverrides` 不影响当前模型
 - 工具、命令集合及每个工具的 owner（`owners`）与 `scripts/smoke-surface.json` 快照一致，该快照是 tool ownership 的权威记录；有意变更时用 `npm run smoke -- --update` 更新快照，并在 diff 中审阅
 
 ## 发布

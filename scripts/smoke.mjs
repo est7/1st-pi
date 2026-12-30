@@ -588,6 +588,294 @@ const scenarios = {
     return { failures: readFileSync(path).equals(before) ? [] : ["invalid mcp.json autoEnableCodemode was rewritten"] };
   },
 
+  // Large-window models (>= 500k) trigger proactive compaction at
+  // min(300_000, floor(contextWindow * 0.5)) without aborting multi-turn tool
+  // loops, while models < 500k stay untouched and failed/cancelled compactions
+  // back off instead of looping.
+  async largeContextCompaction({ cwd }) {
+    const failures = [];
+    const { createAssistantMessageEventStream } = await import(
+      pathToFileURL(join(root, "node_modules/@earendil-works/pi-ai/dist/index.js")).href
+    );
+
+    async function runProbe({ contextWindow, modelId, turns, cancelFirst = false, sendFollowUpInSettled = false }) {
+      let turnIndex = 0;
+      let agentTurns = 0;
+      let compactCalls = 0;
+      let settledAborted = null;
+      let followUpQueued = false;
+      const providerId = "smoke-large";
+      const { session } = await openSession(cwd, {}, {
+        extraExtensionFactories: [{
+          name: "smoke-large-provider",
+          factory: (pi) => {
+            pi.registerProvider(providerId, {
+              baseUrl: "http://127.0.0.1:1",
+              api: "anthropic-messages",
+              apiKey: "smoke-key",
+              models: [{
+                id: modelId, name: modelId, reasoning: false, input: ["text"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow, maxTokens: 8192,
+              }],
+              streamSimple: (_model, context, opts) => {
+                // Background helpers (such as pi-autoname) send a 1-message request with
+                // maxTokens=2000; agent turns always carry the conversation history (> 1 message).
+                const isAgentCall = opts?.maxTokens !== 2000 && Array.isArray(context?.messages) && context.messages.length > 1;
+                const stream = createAssistantMessageEventStream();
+                if (!isAgentCall) {
+                  queueMicrotask(() => {
+                    stream.push({
+                      type: "done",
+                      reason: "stop",
+                      message: {
+                        role: "assistant", content: [{ type: "text", text: "Smoke Session" }],
+                        api: "anthropic-messages", provider: providerId, model: modelId,
+                        usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+                        stopReason: "stop", timestamp: Date.now(),
+                      },
+                    });
+                  });
+                  return stream;
+                }
+                const spec = turns[Math.min(turnIndex, turns.length - 1)];
+                turnIndex++;
+                queueMicrotask(() => {
+                  const content = spec.toolCall
+                    ? [{ type: "toolCall", id: `tc-${turnIndex}`, name: "ls", arguments: { path: cwd } }]
+                    : [{ type: "text", text: `reply-${turnIndex} ${"x".repeat(400)}` }];
+                  const msg = {
+                    role: "assistant", content, api: "anthropic-messages", provider: providerId, model: modelId,
+                    usage: {
+                      input: spec.tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: spec.tokens,
+                      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                    },
+                    stopReason: spec.toolCall ? "toolUse" : "stop",
+                    timestamp: Date.now(),
+                  };
+                  stream.push({ type: "done", reason: msg.stopReason, message: msg });
+                });
+                return stream;
+              },
+            });
+            pi.on("session_start", async (_e, ctx) => {
+              const m = ctx.modelRegistry.find(providerId, modelId);
+              if (m) await pi.setModel(m);
+            });
+            pi.on("turn_end", () => { agentTurns++; });
+            pi.on("agent_settled", (e) => {
+              settledAborted = e.aborted;
+              if (sendFollowUpInSettled && !followUpQueued) {
+                followUpQueued = true;
+                pi.sendUserMessage("deferred follow-up after settle");
+              }
+            });
+            pi.on("session_before_compact", (_e, ctx) => {
+              compactCalls++;
+              if (cancelFirst && compactCalls === 1) return { cancel: true };
+              return {
+                compaction: {
+                  summary: "smoke-summary",
+                  firstKeptEntryId: ctx.sessionManager.getBranch().at(-1)?.id,
+                  tokensBefore: turns[Math.max(0, turnIndex - 1)].tokens,
+                },
+              };
+            });
+          },
+        }],
+      });
+      // Seed enough history (> default keepRecentTokens = 20k) so prepareCompaction succeeds.
+      session.sessionManager.appendMessage({ role: "user", content: "seed ".repeat(25_000), timestamp: Date.now() - 2000 });
+      session.sessionManager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: "history ".repeat(25_000) }],
+        api: "anthropic-messages", provider: providerId, model: modelId,
+        usage: { input: 100_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 100_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "stop", timestamp: Date.now() - 1000,
+      });
+      // agent_settled awaits compaction, so session.prompt() must return idle with compaction complete.
+      const promptAndWait = async (msg) => {
+        await session.prompt(msg);
+      };
+      return { session, promptAndWait, stats: () => ({ agentTurns, compactCalls, settledAborted }) };
+    }
+
+    // 1) 1M model: multi-turn tool loop crossing 300k finishes all turns without aborting, compacts
+    // once before prompt() returns, and allows an immediate follow-up prompt without compaction collision.
+    {
+      const probe = await runProbe({
+        contextWindow: 1_000_000,
+        modelId: "big-1m",
+        turns: [
+          { tokens: 350_000, toolCall: true },
+          { tokens: 355_000, toolCall: false },
+          { tokens: 100_000, toolCall: false },
+        ],
+      });
+      await probe.promptAndWait("run tool");
+      const after1 = probe.stats();
+      if (after1.agentTurns !== 2) failures.push(`1M tool loop aborted early: expected 2 turns, got ${after1.agentTurns}`);
+      if (after1.settledAborted !== false) failures.push(`1M tool loop reported aborted=${after1.settledAborted}`);
+      if (after1.compactCalls !== 1) failures.push(`1M tool loop expected 1 compaction, got ${after1.compactCalls}`);
+      if (!probe.session.isIdle) failures.push("session was not idle after prompt() returned with early compaction");
+      await probe.promptAndWait("follow up");
+      if (probe.stats().compactCalls !== 1) failures.push(`1M post-compaction low-usage turn re-triggered compaction: ${probe.stats().compactCalls}`);
+      await closeActiveSessions();
+    }
+
+    // 2) 500k model boundary: 249,999 stays uncompacted; 250,000 (= floor(500k * 0.5)) triggers once.
+    {
+      const probe = await runProbe({
+        contextWindow: 500_000,
+        modelId: "mid-500k",
+        turns: [
+          { tokens: 249_999, toolCall: false },
+          { tokens: 250_000, toolCall: false },
+        ],
+      });
+      await probe.promptAndWait("below");
+      if (probe.stats().compactCalls !== 0) failures.push(`500k model compacted below 250k threshold: ${probe.stats().compactCalls}`);
+      await probe.promptAndWait("at threshold");
+      if (probe.stats().compactCalls !== 1) failures.push(`500k model did not compact at 250k threshold: ${probe.stats().compactCalls}`);
+      await closeActiveSessions();
+    }
+
+    // 3) Standard < 500k model (400k window at 350k tokens) does not trigger early compaction.
+    {
+      const probe = await runProbe({
+        contextWindow: 400_000,
+        modelId: "std-400k",
+        turns: [{ tokens: 350_000, toolCall: false }],
+      });
+      await probe.promptAndWait("standard");
+      if (probe.stats().compactCalls !== 0) failures.push(`400k model (<500k) unexpectedly triggered compaction: ${probe.stats().compactCalls}`);
+      await closeActiveSessions();
+    }
+
+    // 4) Cancelled/failed compaction backs off by 50k tokens instead of looping on the next turn.
+    {
+      const probe = await runProbe({
+        contextWindow: 1_000_000,
+        modelId: "backoff-1m",
+        cancelFirst: true,
+        turns: [
+          { tokens: 310_000, toolCall: false },
+          { tokens: 320_000, toolCall: false },
+          { tokens: 360_000, toolCall: false },
+        ],
+      });
+      await probe.promptAndWait("first");
+      if (probe.stats().compactCalls !== 1) failures.push(`backoff probe expected 1 initial attempt, got ${probe.stats().compactCalls}`);
+      await probe.promptAndWait("second within backoff");
+      if (probe.stats().compactCalls !== 1) failures.push(`backoff probe retried too early at 320k: ${probe.stats().compactCalls}`);
+      await probe.promptAndWait("third past backoff");
+      if (probe.stats().compactCalls !== 2) failures.push(`backoff probe did not retry after +50k growth: ${probe.stats().compactCalls}`);
+      await closeActiveSessions();
+    }
+
+    // 5) A sibling extension calling pi.sendUserMessage() inside agent_settled (like plan-mode retry)
+    // runs cleanly after compaction finishes instead of failing with "compaction in progress".
+    {
+      const probe = await runProbe({
+        contextWindow: 1_000_000,
+        modelId: "deferred-1m",
+        sendFollowUpInSettled: true,
+        turns: [
+          { tokens: 350_000, toolCall: false },
+          { tokens: 90_000, toolCall: false },
+        ],
+      });
+      await probe.promptAndWait("trigger settled follow-up");
+      const stats = probe.stats();
+      if (stats.compactCalls !== 1) failures.push(`settled follow-up probe expected 1 compaction, got ${stats.compactCalls}`);
+      if (stats.agentTurns !== 2) failures.push(`settled follow-up probe expected 2 turns (initial + deferred), got ${stats.agentTurns}`);
+      await closeActiveSessions();
+    }
+
+    return { failures };
+  },
+
+  // Explicit compaction.enabled=false, compaction.reserveTokens, and
+  // compaction.modelOverrides["<provider>/<id>"] must opt out, while an override
+  // for a different model must not disable early compaction for the active model.
+  async largeContextCompactionOptOut({ cwd }) {
+    const failures = [];
+    const { createAssistantMessageEventStream } = await import(
+      pathToFileURL(join(root, "node_modules/@earendil-works/pi-ai/dist/index.js")).href
+    );
+    const settingsPath = join(process.env.PI_CODING_AGENT_DIR, "settings.json");
+
+    async function checkSetting(label, compactionConfig, expectedCalls) {
+      writeJson(settingsPath, { compaction: compactionConfig });
+      let compactCalls = 0;
+      const providerId = "smoke-optout";
+      const modelId = "big-1m";
+      const { session } = await openSession(cwd, {}, {
+        extraExtensionFactories: [{
+          name: `optout-${label}`,
+          factory: (pi) => {
+            pi.registerProvider(providerId, {
+              baseUrl: "http://127.0.0.1:1",
+              api: "anthropic-messages",
+              apiKey: "smoke-key",
+              models: [{
+                id: modelId, name: modelId, reasoning: false, input: ["text"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 1_000_000, maxTokens: 8192,
+              }],
+              streamSimple: (_model, context, opts) => {
+                const isAgentCall = opts?.maxTokens !== 2000 && Array.isArray(context?.messages) && context.messages.length > 1;
+                const tokens = isAgentCall ? 350_000 : 10;
+                const stream = createAssistantMessageEventStream();
+                queueMicrotask(() => {
+                  const msg = {
+                    role: "assistant", content: [{ type: "text", text: isAgentCall ? "done" : "Smoke Session" }],
+                    api: "anthropic-messages", provider: providerId, model: modelId,
+                    usage: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+                    stopReason: "stop", timestamp: Date.now(),
+                  };
+                  stream.push({ type: "done", reason: "stop", message: msg });
+                });
+                return stream;
+              },
+            });
+            pi.on("session_start", async (_e, ctx) => {
+              const m = ctx.modelRegistry.find(providerId, modelId);
+              if (m) await pi.setModel(m);
+            });
+            pi.on("session_before_compact", (_e, ctx) => {
+              compactCalls++;
+              return {
+                compaction: {
+                  summary: "smoke-summary",
+                  firstKeptEntryId: ctx.sessionManager.getBranch().at(-1)?.id,
+                  tokensBefore: 350_000,
+                },
+              };
+            });
+          },
+        }],
+      });
+      session.sessionManager.appendMessage({ role: "user", content: "seed ".repeat(25_000), timestamp: Date.now() - 2000 });
+      session.sessionManager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: "history ".repeat(25_000) }],
+        api: "anthropic-messages", provider: providerId, model: modelId,
+        usage: { input: 100_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 100_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "stop", timestamp: Date.now() - 1000,
+      });
+      await session.prompt("check");
+      if (compactCalls !== expectedCalls) {
+        failures.push(`${label}: expected ${expectedCalls} compaction(s), got ${compactCalls}`);
+      }
+      await closeActiveSessions();
+    }
+
+    await checkSetting("enabled-false", { enabled: false }, 0);
+    await checkSetting("reserveTokens", { reserveTokens: 16384 }, 0);
+    await checkSetting("modelOverride-match", { modelOverrides: { "smoke-optout/big-1m": { reserveTokens: 100_000 } } }, 0);
+    await checkSetting("modelOverride-other", { modelOverrides: { "other/model": { reserveTokens: 100_000 } } }, 1);
+    return { failures };
+  },
+
   async readseek({ cwd }) {
     const { diagnoseReadseekDylibs } = await importTs("extensions/packages/readseek-dylibs.ts");
     const warning = diagnoseReadseekDylibs()?.warning;
@@ -959,6 +1247,8 @@ const setups = {
   mcpInvalidConfig: (agentDir) => {
     writeJson(join(agentDir, "mcp.json"), { autoEnableCodemode: "yes", mcpServers: {} });
   },
+  largeContextCompaction: () => {},
+  largeContextCompactionOptOut: () => {},
   readseek: () => {},
   tui: () => {},
   reload: () => {},
