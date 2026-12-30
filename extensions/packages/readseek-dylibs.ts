@@ -1,4 +1,4 @@
-import { closeSync, existsSync, openSync, readSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
@@ -9,8 +9,10 @@ const LC_LOAD_DYLIB = 0x0c;
 const LC_LOAD_WEAK_DYLIB = 0x80000018;
 const LC_REEXPORT_DYLIB = 0x8000001f;
 const LC_LOAD_UPWARD_DYLIB = 0x80000023;
-const DYLIB_COMMANDS = new Set([LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB]);
+const REQUIRED_DYLIB_COMMANDS = new Set([LC_LOAD_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB]);
+const DYLIB_COMMANDS = new Set([...REQUIRED_DYLIB_COMMANDS, LC_LOAD_WEAK_DYLIB]);
 const BREW_FORMULA = /^(?:\/opt\/homebrew|\/usr\/local)\/opt\/([^/]+)\//;
+const LOADER_PATH = "@loader_path/";
 
 function readAt(fd: number, position: number, length: number): Buffer {
   const buffer = Buffer.alloc(length);
@@ -42,7 +44,7 @@ function readMachOLoadCommands(path: string, arch: string = process.arch): Buffe
 }
 
 /** Returns the dylib install names linked by a thin 64-bit Mach-O header plus its load commands. */
-function machODylibs(binary: Buffer): string[] {
+function machODylibs(binary: Buffer, commands: ReadonlySet<number> = DYLIB_COMMANDS): string[] {
   if (binary.length < 32 || binary.readUInt32LE(0) !== MH_MAGIC_64) return [];
 
   const commandCount = binary.readUInt32LE(16);
@@ -52,7 +54,7 @@ function machODylibs(binary: Buffer): string[] {
     const cmd = binary.readUInt32LE(at);
     const size = binary.readUInt32LE(at + 4);
     if (size < 8) break;
-    if (DYLIB_COMMANDS.has(cmd)) {
+    if (commands.has(cmd)) {
       const nameStart = at + binary.readUInt32LE(at + 8);
       const nameEnd = binary.indexOf(0, nameStart);
       dylibs.push(binary.toString("utf8", nameStart, nameEnd < 0 || nameEnd > at + size ? at + size : nameEnd));
@@ -62,15 +64,65 @@ function machODylibs(binary: Buffer): string[] {
   return dylibs;
 }
 
+function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+function resolveCheckedDylibPath(dylib: string, loaderDir: string): string | undefined {
+  if (dylib.startsWith(LOADER_PATH)) return join(loaderDir, dylib.slice(LOADER_PATH.length));
+  if (dylib.startsWith("/") && !dylib.startsWith("/usr/lib/") && !dylib.startsWith("/System/")) return dylib;
+  return undefined;
+}
+
 /**
- * Dylibs that dyld would fail to load. System libraries live in the dyld shared
- * cache rather than on disk, and `@rpath`-style names are relative, so only
- * other absolute paths can be checked.
+ * Required dylibs (direct and transitive) that dyld would fail to load. System
+ * libraries live in the dyld shared cache rather than on disk, and `@rpath` names
+ * depend on search paths, so check `@loader_path/` siblings relative to each
+ * canonical loader image and non-system absolute paths.
  */
-function missingDylibs(dylibs: string[], exists: (path: string) => boolean = existsSync): string[] {
-  return dylibs.filter(
-    (dylib) => dylib.startsWith("/") && !dylib.startsWith("/usr/lib/") && !dylib.startsWith("/System/") && !exists(dylib),
-  );
+function missingDylibs(
+  rootCommands: Buffer,
+  binary: string,
+  exists: (path: string) => boolean = existsSync,
+): string[] {
+  const missing: string[] = [];
+  const missingSeen = new Set<string>();
+  const rootCanonical = canonicalPath(binary);
+  const visited = new Set<string>([rootCanonical]);
+  const queue: Array<{ loaderDir: string; dylibs: string[] }> = [
+    { loaderDir: dirname(rootCanonical), dylibs: machODylibs(rootCommands, REQUIRED_DYLIB_COMMANDS) },
+  ];
+
+  while (queue.length > 0) {
+    const { loaderDir, dylibs } = queue.shift()!;
+    for (const dylib of dylibs) {
+      const resolved = resolveCheckedDylibPath(dylib, loaderDir);
+      if (!resolved) continue;
+      if (!exists(resolved)) {
+        if (!missingSeen.has(dylib)) {
+          missingSeen.add(dylib);
+          missing.push(dylib);
+        }
+        continue;
+      }
+      const canonical = canonicalPath(resolved);
+      if (visited.has(canonical)) continue;
+      visited.add(canonical);
+      try {
+        const depCommands = readMachOLoadCommands(canonical);
+        if (depCommands) {
+          queue.push({ loaderDir: dirname(canonical), dylibs: machODylibs(depCommands, REQUIRED_DYLIB_COMMANDS) });
+        }
+      } catch {
+        // Unreadable or non-Mach-O sibling: dyld reports any load error if required.
+      }
+    }
+  }
+  return missing;
 }
 
 function missingDylibsMessage(missing: string[]): string {
@@ -105,7 +157,7 @@ export interface DylibDiagnosis {
   binary: string;
   /** Install names of every dylib the binary links, in load-command order. */
   linked: string[];
-  /** Absolute, non-system install names that do not exist on disk. */
+  /** Non-system absolute or `@loader_path/` install names that do not exist on disk. */
   missing: string[];
   /** User-facing message with the brew command, or undefined when nothing is missing. */
   warning: string | undefined;
@@ -129,6 +181,6 @@ export function diagnoseReadseekDylibs(options: DiagnoseOptions = {}): DylibDiag
   const commands = readMachOLoadCommands(binary);
   if (!commands) return undefined;
   const linked = machODylibs(commands);
-  const missing = missingDylibs(linked, options.exists);
+  const missing = missingDylibs(commands, binary, options.exists);
   return { binary, linked, missing, warning: missing.length > 0 ? missingDylibsMessage(missing) : undefined };
 }
