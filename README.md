@@ -10,13 +10,9 @@
 
 本 preset 要求 Pi `>=1.4.0`。`pi-context-view` 的 `/context` 需要 `>=1.3`。`pi-btw` 0.7 起要求 `>=0.85.1`。`pi-web-access` 0.44 起要求 Node `>=22.19.0`。
 
-macOS 上 `pi-readseek` 的原生二进制动态链接 Homebrew 库，缺少任意一个时 `read`/`edit`/`write` 会因 dyld 报错失败（0.11 起新增 `ftxui`，0.12.1 起新增 `re2`，0.13.11 起新增 `libgit2`）：
+macOS 上 `pi-readseek` 0.15 起已将 `libcurl`/`openssl` 随二进制以 `@loader_path/` 自打包，不再需要额外 `brew install` 依赖库。preset 的 readseek adapter 仍会在启动时读取二进制的 Mach-O load commands，校验 `@loader_path/` 同级动态库及任意非系统绝对路径动态库：若有缺失，就不注册任何 readseek 工具（包括已持久化的 `overrideTools` 接管），`read`/`edit`/`write` 保持 Pi built-ins，并在 session 开始时给出 warning（若缺失 Homebrew 路径则附带 `brew install` 命令）；补齐后 `/reload` 即恢复（遵循 `READSEEK_BINARY` 覆盖）。
 
-```bash
-brew install abseil fmt ftxui gettext glib libgit2 openssl@4 re2 vips xxhash
-```
-
-preset 的 readseek adapter 会在启动时读取该二进制的 Mach-O load commands，若有 dylib 缺失，就不注册任何 readseek 工具（包括已持久化的 `overrideTools` 接管），`read`/`edit`/`write` 保持 Pi built-ins，并在 session 开始时给出 warning 和对应的 `brew install` 命令；安装后 `/reload` 即恢复（会遵循 `READSEEK_BINARY` 覆盖）。
+`pi-readseek` 0.15 起通过 Pi 内置 MCP 暴露代码导航工具（`mcp__readseek__def`、`mcp__readseek__refs`、`mcp__readseek__search`），需要保持 Pi 内置 MCP 处于启用状态。
 
 ### GitHub
 
@@ -155,7 +151,7 @@ AP_BIN=/absolute/path/to/ap npm run e2e:agent-post
 | [@narumitw/pi-plan-mode](https://www.npmjs.com/package/@narumitw/pi-plan-mode) | Codex 风格 `/plan`：只读探索、结构化提问（`plan_mode_question`）并用 `plan_mode_complete` 提交可执行计划，之后 `/plan implement`。`Ctrl+Shift+S` 切换问卷和自由讨论，默认记住上次选择 |
 | [cc-safety-net](https://www.npmjs.com/package/cc-safety-net) | 在工具调用执行前拦截破坏性命令（`git reset --hard`、`git push --force`、危险 `rm -rf`、`curl … \| bash`）与 SSH key、`.env` 等 secret 访问；`/cc-safety-net` 解释拦截原因与规则 |
 | [@ff-labs/pi-fff](https://www.npmjs.com/package/@ff-labs/pi-fff) | 本地 Rust 模糊文件/内容搜索与 `@` 自动补全；`find`/`grep` 支持 workspace-relative 约束和 workspace 外的绝对路径 |
-| [pi-readseek](https://www.npmjs.com/package/pi-readseek) | Parser-backed code map/search、PDF index/view、definition/reference、syntax check、hashline edit 与 workspace rename；caption/OCR/object detection 只在显式调用对应工具时使用本地已安装模型，不会自动下载；其 edit 可进行带警告的 fuzzy anchor relocation，不等同于严格 stale rejection |
+| [pi-readseek](https://www.npmjs.com/package/pi-readseek) | Parser-backed code map/search、PDF index/view、MCP 代码导航（`mcp__readseek__def`/`refs`/`search`）、syntax check、hashline edit 与 workspace rename；caption/OCR/object detection 只在显式调用对应工具时使用本地已安装模型，不会自动下载；edit 拒绝过期 anchor |
 | [pi-btw](https://www.npmjs.com/package/pi-btw) | `/btw` 开启独立的旁路对话，`/btw:copy` 复制最近一次回复（`--all` 复制整段对话），`/btw:compact` 压缩旁路上下文 |
 | [pi-cache-optimizer](https://www.npmjs.com/package/pi-cache-optimizer) | Provider prompt cache 优化（OpenAI-compatible proxy 的 `prompt_cache_key` 兜底、Anthropic TTL 修复等）与 footer 中的 cache 命中统计；`/cache-optimizer doctor` 诊断 |
 | [pi-context-view](https://www.npmjs.com/package/pi-context-view) | `/context` 上下文占用地图，`/context injections` 查看 system prompt、tool 定义与其他 extension 注入的内容。Pi Web 以可交互卡片显示两个视图 |
@@ -177,13 +173,13 @@ npm run check:resources
 
 `prepack` 会执行相同校验，防止静态副本与依赖版本漂移。
 
-Pi 1.9.1 固定依赖 `minimatch@11.0.9`。本仓库通过 npm override 将 Pi 引入的该版本替换为 `11.0.12`，修复 [GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w)。npm 只应用根项目的 overrides，因此通过 `pi install` 安装 preset 时，Pi 的依赖版本由宿主决定。
+`pi-web-access` 0.49.0 仍声明 `linkedom@^0.16.0`，且 `linkedom` 依赖 `htmlparser2@^10.1.0`，会引入带漏洞的旧版 `css-what` / `domutils`。本仓库通过 scoped npm `overrides` 将 `pi-web-access` 下的 `linkedom` 升级到 `^0.18.15`、`htmlparser2` 升级到 `^12.0.0`，使 `npm audit --omit=dev` 保持 0 漏洞。npm 只应用根项目的 `overrides`，因此通过 `pi install` 安装 preset 时，该传递依赖版本由宿主安装树决定。Pi 1.12.0 已自带 `minimatch@11.0.13`，原先针对 Pi 1.9.1 的 `minimatch` override 已移除。
 
 TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.json` 的 `owners` 为准，smoke 会校验）：
 
 - `pi-everforest-tui`：全局主题、editor chrome、working/status/footer、Command Center 与 Theme Lab
 - `@ff-labs/pi-fff`：`find`、`grep` 与 `@` autocomplete（`override` mode）
-- `pi-readseek`：`read`、`edit`、`write` 及 `readSeek_*`；preset 移除 `readSeek_grep` 的“优先于 `grep`”提示，默认内容搜索仍由 FFF `grep` 负责
+- `pi-readseek`：`read`、`edit`、`write`、`readSeek_*` 及通过 Pi 内置 MCP 暴露的 `mcp__readseek__def`/`refs`/`search`；preset 移除 `readSeek_grep` 的“优先于 `grep`”提示，默认内容搜索仍由 FFF `grep` 负责
 - `pi-tidy`：负责 transcript 内工具调用、消息框、用户 `!` bash 与 thinking 的折叠和边框显示；不注册工具，`bash`/`write`/`read` 的显示通过 `registerToolRenderer` 叠加在实际 owner 之上，不改变执行或存储的消息。它不碰 editor、footer、status、working indicator 或主题，这些仍归 `pi-everforest-tui`。该包 patch Pi 内部组件的 prototype，升级 Pi 后需复验；结构不符时回退到 Pi 原生显示并在 session 开始时提示。只有 `/tidy settings` 会写入 `settings.json` 的 `tidy` 对象。license 为 MIT
 - `pi-autoname`：唯一的终端标题 owner（`setTitle`）。首次加载时在 `~/.pi/agent/pi-autoname.json` 生成默认配置；命名默认使用当前 session 的模型，会产生少量额外模型请求，可在该文件中设置 `"enabled": false` 关闭 AI 命名，或 `"titleSpinner": false` 关闭标题动画
 - `pi-context-view`：`/context`。view 打开时若还没有任何请求，会发起一次被拦截、不到达 provider 的 silent probe 来捕获请求快照。配置文件为 `<Pi agent 目录>/extensions/pi-context-view.json`（通常是 `~/.pi/agent/extensions/`）：`/context config` 写入带默认值的文件；在 `/context` 里切换图标样式后按 Escape 也会持久化 `iconStyle`
@@ -218,7 +214,7 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 | readseek `overrideTools` | `["read","edit","write"]` | `~/.pi/agent/settings.json` 的 `readseek` | 全局或项目 `.pi/settings.json` 中任意 `readseek.overrideTools` 数组（含 `[]`） |
 | pi-subagents `workflowsEnabled` | `false` | `~/.pi/agent/subagents.json` | 全局或项目 `subagents.json` 中的 `true`/`false` |
 | Workflow `keywordTriggerEnabled` | `false` | workflow 全局 `settings.json` | 全局或项目 workflow 设置中的 `true`/`false` |
-| pi-plan-mode `defaultPlanTools` | `read`、`readSeek_tree`/`_grep`/`_def`/`_refs`/`_search`、`grep`、`find`、`ls`、`bash` | 只写 `<Pi agent 目录>/pi-plan-mode.json` | 该文件中任意 `defaultPlanTools` 数组（含 `[]`） |
+| pi-plan-mode `defaultPlanTools` | `read`、`readSeek_tree`/`_grep`、`mcp__readseek__def`/`_refs`/`_search`、`grep`、`find`、`ls`、`bash` | 只写 `<Pi agent 目录>/pi-plan-mode.json` | 该文件中任意 `defaultPlanTools` 数组（含 `[]`） |
 
 - readseek：仅当原生二进制的 dylib 齐全时才写入默认值并注册 readseek；否则即使已有 `overrideTools` 设置也不接管，`read/edit/write` 保持 Pi built-ins，并提示 `brew install`，设置文件原样保留。要保留 built-ins，设置 `"readseek": { "overrideTools": [] }`；`grep` 不应加入该数组，它由 FFF 接管
 - pi-subagents：关闭其 `SubagentWorkflow`，避免每次启动出现 workflow 冲突 warning（见 [tintinweb/pi-subagents#283](https://github.com/tintinweb/pi-subagents/issues/283)）；设为 `true` 可强制两套 workflow 并存，不推荐
@@ -243,10 +239,10 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - 工具 prompt guidelines 不出现重复的 `name: name:` 前缀，`readSeek_grep` 不提示优先于 `grep`
 - `PERSISTED_PRESET_DEFAULTS` 中每个默认值：全新安装时写入并生效（`read/edit/write` 归 readseek，`grep/find` 归 FFF）；已有显式值（全局、项目级、`PI_FFF_MODE`）时不覆盖、不写全局文件，且显式选择真正生效；同文件其他字段保留；格式损坏的配置文件原样不动
 - `pi-tasks` 与 `pi-subagents` 的 RPC 协议版本匹配
-- readseek 在临时文件上执行 read → anchored edit → write，以及 macOS dylib 检测与 `otool -L` 一致
-- 升级后 readseek 二进制缺 dylib、且已持久化 `overrideTools` 时，readseek 不注册任何工具，built-in `read` 仍可用，设置文件不被改写
+- readseek 在临时文件上执行 read → anchored edit → write 与 `mcp__readseek__def` 导航，以及 macOS dylib 检测与 `otool -L` 一致（涵盖 `@loader_path/` 同级库与 Homebrew 路径）
+- readseek 二进制缺少 `@loader_path/` 同级库、且已持久化 `overrideTools` 时，readseek 不注册任何工具，built-in `read` 仍可用，设置文件不被改写
 - TUI 模式下 footer、editor chrome、working indicator 只由 `pi-everforest-tui` 设置，header 只由 `custom-header.ts` 设置，终端标题只由 `pi-autoname` 设置
-- `/plan start` 后 `read`、`readSeek_tree`、`grep`、只读 `bash` 被放行，`edit` 与 `touch` 被 Plan 自身策略拦截；显式 `defaultPlanTools: []`（canonical 或只存在的旧 `plan-mode.json`）照常生效且不被 preset 遮蔽
+- `/plan start` 后 `read`、`readSeek_tree`、`mcp__readseek__def`、`grep`、只读 `bash` 被放行，`edit` 与 `touch` 被 Plan 自身策略拦截；显式 `defaultPlanTools: []`（canonical 或只存在的旧 `plan-mode.json`）照常生效且不被 preset 遮蔽
 - 启动 Pi 时显式设置的 `PI_CACHE_RETENTION=short` 不被 cache-optimizer 改成 long；cc-safety-net 的审计日志写在场景自己的临时 HOME，不写调用方的 `CC_SAFETY_NET_AUDIT_HOME`
 - cc-safety-net 拦截 `git reset --hard`、`rm -rf ~`、`bash -c 'git push --force …'`，放行 `git status`、`ls`、`rm -rf ./build`
 - 带自定义 proxy model 的 `models.json` 在 TUI 启动（cache-optimizer 加载）后逐字节不变

@@ -117,7 +117,18 @@ export const readseekOverrideToolsDefault: PersistedPresetDefault<string[]> = {
 };
 
 /** The tools Plan mode may run while it is active. */
-const PLAN_MODE_TOOLS = ["read", "readSeek_tree", "readSeek_grep", "readSeek_def", "readSeek_refs", "readSeek_search", "grep", "find", "ls", "bash"];
+const PLAN_MODE_TOOLS = [
+  "read",
+  "readSeek_tree",
+  "readSeek_grep",
+  "mcp__readseek__def",
+  "mcp__readseek__refs",
+  "mcp__readseek__search",
+  "grep",
+  "find",
+  "ls",
+  "bash",
+];
 
 /**
  * pi-plan-mode's automatic tool policy admits only Pi's native `read`/`grep`/`find`

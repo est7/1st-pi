@@ -11,6 +11,7 @@ const LC_REEXPORT_DYLIB = 0x8000001f;
 const LC_LOAD_UPWARD_DYLIB = 0x80000023;
 const DYLIB_COMMANDS = new Set([LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB, LC_REEXPORT_DYLIB, LC_LOAD_UPWARD_DYLIB]);
 const BREW_FORMULA = /^(?:\/opt\/homebrew|\/usr\/local)\/opt\/([^/]+)\//;
+const LOADER_PATH = "@loader_path/";
 
 function readAt(fd: number, position: number, length: number): Buffer {
   const buffer = Buffer.alloc(length);
@@ -64,13 +65,21 @@ function machODylibs(binary: Buffer): string[] {
 
 /**
  * Dylibs that dyld would fail to load. System libraries live in the dyld shared
- * cache rather than on disk, and `@rpath`-style names are relative, so only
- * other absolute paths can be checked.
+ * cache rather than on disk, and `@rpath` names depend on search paths, so check
+ * `@loader_path/` siblings beside the binary and non-system absolute paths.
  */
-function missingDylibs(dylibs: string[], exists: (path: string) => boolean = existsSync): string[] {
-  return dylibs.filter(
-    (dylib) => dylib.startsWith("/") && !dylib.startsWith("/usr/lib/") && !dylib.startsWith("/System/") && !exists(dylib),
-  );
+function missingDylibs(
+  dylibs: string[],
+  binary: string,
+  exists: (path: string) => boolean = existsSync,
+): string[] {
+  const binaryDir = dirname(binary);
+  return dylibs.filter((dylib) => {
+    if (dylib.startsWith(LOADER_PATH)) {
+      return !exists(join(binaryDir, dylib.slice(LOADER_PATH.length)));
+    }
+    return dylib.startsWith("/") && !dylib.startsWith("/usr/lib/") && !dylib.startsWith("/System/") && !exists(dylib);
+  });
 }
 
 function missingDylibsMessage(missing: string[]): string {
@@ -105,7 +114,7 @@ export interface DylibDiagnosis {
   binary: string;
   /** Install names of every dylib the binary links, in load-command order. */
   linked: string[];
-  /** Absolute, non-system install names that do not exist on disk. */
+  /** Non-system absolute or `@loader_path/` install names that do not exist on disk. */
   missing: string[];
   /** User-facing message with the brew command, or undefined when nothing is missing. */
   warning: string | undefined;
@@ -129,6 +138,6 @@ export function diagnoseReadseekDylibs(options: DiagnoseOptions = {}): DylibDiag
   const commands = readMachOLoadCommands(binary);
   if (!commands) return undefined;
   const linked = machODylibs(commands);
-  const missing = missingDylibs(linked, options.exists);
+  const missing = missingDylibs(linked, binary, options.exists);
   return { binary, linked, missing, warning: missing.length > 0 ? missingDylibsMessage(missing) : undefined };
 }

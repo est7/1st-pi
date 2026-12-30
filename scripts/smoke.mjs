@@ -30,20 +30,56 @@ const importTs = async (relativePath) => {
   return createJiti(import.meta.url).import(join(root, relativePath));
 };
 
+const activeSessions = [];
+const BUILTIN_EXTENSION_PATHS = ["builtin:codemode", "builtin:tool-search", "builtin:mcp"];
+
 async function openSession(cwd, bindings = {}) {
   const sdk = await import(pathToFileURL(join(root, "node_modules/@earendil-works/pi-coding-agent/dist/index.js")).href);
   const agentDir = sdk.getAgentDir();
   const eventBus = sdk.createEventBus();
   const settingsManager = sdk.SettingsManager.create(cwd, agentDir);
   const resourceLoader = new sdk.DefaultResourceLoader({
-    cwd, agentDir, settingsManager, eventBus, noExtensions: true, additionalExtensionPaths: [root],
+    cwd,
+    agentDir,
+    settingsManager,
+    eventBus,
+    noExtensions: true,
+    additionalExtensionPaths: [root, ...BUILTIN_EXTENSION_PATHS],
+    extensionFactories: [
+      { name: "codemode", factory: sdk.createCodemodeExtension(), replaceable: true, builtin: true },
+      { name: "tool-search", factory: sdk.createToolSearchExtension(), replaceable: true, builtin: true },
+      { name: "mcp", factory: sdk.createMcpExtension(), replaceable: true, builtin: true },
+    ],
   });
   await resourceLoader.reload();
   const { session } = await sdk.createAgentSession({
     cwd, agentDir, settingsManager, resourceLoader, sessionManager: sdk.SessionManager.inMemory(),
   });
+  activeSessions.push(session);
   await session.bindExtensions(bindings);
   return { session, eventBus, agentDir, extensions: resourceLoader.getExtensions() };
+}
+
+async function closeActiveSessions() {
+  while (activeSessions.length > 0) {
+    const session = activeSessions.pop();
+    try {
+      await session.extensionRunner?.emit({ type: "session_shutdown", reason: "quit" });
+    } catch {}
+    try {
+      session.dispose();
+    } catch {}
+  }
+}
+
+async function waitForTools(session, expectedNames, timeoutMs = 10_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const registered = new Set(session.getAllTools().map((t) => t.name));
+    if (expectedNames.every((name) => registered.has(name))) return true;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  return false;
 }
 
 // Exclusive TUI surfaces and the one extension allowed to set each. setStatus and
@@ -100,9 +136,10 @@ async function recordingTuiContext() {
 }
 
 /** Starts `/plan` in a TUI session and returns a tool_call probe that reports Plan's verdict. */
-async function startPlan(cwd) {
+async function startPlan(cwd, waitToolNames = []) {
   const { ui } = await recordingTuiContext();
   const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+  if (waitToolNames.length > 0) await waitForTools(session, waitToolNames);
   await session.prompt("/plan start");
   return (toolName, input) => session.extensionRunner.emitToolCall({ type: "tool_call", toolName, toolCallId: `smoke-${toolName}-${JSON.stringify(input)}`, input });
 }
@@ -113,11 +150,17 @@ const text = (result) => result.content.filter((c) => c.type === "text").map((c)
 const scenarios = {
   async fresh({ cwd }) {
     const failures = [];
-    const { session, eventBus, agentDir, extensions } = await openSession(cwd);
-    const expectedExtensions = readJson(join(root, "package.json")).pi.extensions.map((p) => resolve(root, p));
+    const { session, eventBus, extensions } = await openSession(cwd);
+    const expectedExtensions = [
+      ...readJson(join(root, "package.json")).pi.extensions.map((p) => resolve(root, p)),
+      ...BUILTIN_EXTENSION_PATHS,
+    ];
     const loaded = extensions.extensions.map((e) => e.path);
     if (extensions.errors.length > 0) failures.push(`extension errors: ${JSON.stringify(extensions.errors)}`);
     if (JSON.stringify(loaded) !== JSON.stringify(expectedExtensions)) failures.push(`loaded extensions differ from package.json: ${JSON.stringify(loaded)}`);
+    if (!(await waitForTools(session, ["mcp__readseek__def", "mcp__readseek__refs", "mcp__readseek__search"]))) {
+      failures.push("readseek MCP navigation tools did not register within timeout");
+    }
 
     const tools = session.getAllTools();
     const names = tools.map((t) => t.name);
@@ -255,6 +298,14 @@ const scenarios = {
     const target = join(cwd, "written.txt");
     await tool("write").execute("w1", { path: target, content: "written\n" });
     if (readFileSync(target, "utf8") !== "written\n") failures.push("write did not create the expected file");
+    if (!(await waitForTools(session, ["mcp__readseek__def"]))) {
+      failures.push("mcp__readseek__def did not register within timeout");
+    } else {
+      const defResult = await tool("mcp__readseek__def").execute("d1", { name: "greet" });
+      if (defResult.isError || !text(defResult).includes("greet")) {
+        failures.push(`mcp__readseek__def did not locate greet: ${text(defResult).slice(0, 300)}`);
+      }
+    }
     return { failures };
   },
 
@@ -306,8 +357,14 @@ const scenarios = {
   async planMode({ cwd }) {
     const failures = [];
     writeFileSync(join(cwd, "sample.ts"), "export const greet = 1;\n");
-    const call = await startPlan(cwd);
-    for (const [toolName, input] of [["read", { path: join(cwd, "sample.ts") }], ["readSeek_tree", { path: cwd }], ["grep", { pattern: "greet" }], ["bash", { command: "cat sample.ts" }]]) {
+    const call = await startPlan(cwd, ["mcp__readseek__def"]);
+    for (const [toolName, input] of [
+      ["read", { path: join(cwd, "sample.ts") }],
+      ["readSeek_tree", { path: cwd }],
+      ["mcp__readseek__def", { name: "greet" }],
+      ["grep", { pattern: "greet" }],
+      ["bash", { command: "cat sample.ts" }],
+    ]) {
       const result = await call(toolName, input);
       if (result?.block) failures.push(`Plan mode blocked ${toolName}: ${result.reason}`);
     }
@@ -376,12 +433,29 @@ const scenarios = {
       if (JSON.stringify(universal?.linked) !== JSON.stringify(otool("/bin/ls"))) failures.push("universal /bin/ls dylibs differ from otool -L");
     }
 
-    // Pretend two Homebrew dylibs are gone; system and @rpath names are never checked on disk.
-    const gone = new Set(actual.linked.filter((l) => l.startsWith("/opt/homebrew/opt/")).slice(0, 2));
-    const simulated = diagnoseReadseekDylibs({ binary: actual.binary, exists: (p) => !gone.has(p) });
-    if (JSON.stringify(simulated?.missing) !== JSON.stringify([...gone])) failures.push(`missing returned ${JSON.stringify(simulated?.missing)}`);
-    const formulas = [...new Set([...gone].map((p) => p.split("/")[4]))].join(" ");
-    if (gone.size > 0 && !simulated?.warning?.includes(`brew install ${formulas}`)) failures.push("warning lacks the brew install command");
+    // Pretend bundled `@loader_path/` dylibs are gone; system and @rpath names are never checked on disk.
+    const binaryDir = dirname(actual.binary);
+    const loaderDylibs = actual.linked.filter((l) => l.startsWith("@loader_path/"));
+    if (loaderDylibs.length === 0) failures.push("expected readseek to link bundled @loader_path/ dylibs");
+    const gonePaths = new Set(loaderDylibs.slice(0, 2).map((l) => join(binaryDir, l.slice("@loader_path/".length))));
+    const simulated = diagnoseReadseekDylibs({ binary: actual.binary, exists: (p) => !gonePaths.has(p) });
+    if (JSON.stringify(simulated?.missing) !== JSON.stringify(loaderDylibs.slice(0, 2))) {
+      failures.push(`missing returned ${JSON.stringify(simulated?.missing)}`);
+    }
+    if (!simulated?.warning?.includes("Missing:")) failures.push("warning lacks missing @loader_path dylib details");
+
+    // Verify Homebrew formula reporting on a temporary copy patched to link a missing brew dylib.
+    const brewBinary = join(process.env.HOME, "readseek-brew-check");
+    const firstLoader = loaderDylibs[0];
+    if (firstLoader) {
+      execFileSync("cp", [actual.binary, brewBinary]);
+      execFileSync("install_name_tool", ["-change", firstLoader, "/opt/homebrew/opt/smoke-formula/lib/libsmoke.dylib", brewBinary], { stdio: "ignore" });
+      execFileSync("codesign", ["--force", "--sign", "-", brewBinary], { stdio: "ignore" });
+      const brewDiag = diagnoseReadseekDylibs({ binary: brewBinary });
+      if (!brewDiag?.warning?.includes("brew install smoke-formula")) {
+        failures.push(`brew formula warning missing: ${JSON.stringify(brewDiag?.warning)}`);
+      }
+    }
     const systemOnly = diagnoseReadseekDylibs({ binary: "/bin/ls", exists: () => false });
     if (systemOnly?.missing.length) failures.push(`system or @rpath dylibs reported missing: ${systemOnly.missing.join(", ")}`);
     return { failures };
@@ -471,7 +545,7 @@ const setups = {
     providers: { proxy: { baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "x", models: [{ id: "smoke-model" }] } },
   }),
   dylibs: () => {},
-  // A copy of the real binary whose first Homebrew dylib points at a missing file,
+  // A copy of the real binary without its bundled `@loader_path/` dylibs,
   // plus the overrideTools array an earlier healthy preset already persisted.
   brokenReadseek: (_agentDir, _cwd, home) => {
     if (process.platform !== "darwin") return;
@@ -481,20 +555,20 @@ const setups = {
     const metaDir = dirname(requireFromReadseek.resolve("@jarkkojs/readseek/package.json"));
     const platformJson = requireFromReadseek.resolve(`@jarkkojs/readseek-darwin-${process.arch}/package.json`, { paths: [metaDir] });
     const source = join(dirname(platformJson), "bin", "readseek");
-    const dylib = execFileSync("otool", ["-L", source], { encoding: "utf8" })
-      .split("\n").map((l) => l.trim().split(" (")[0]).find((l) => l.startsWith("/opt/homebrew/opt/") || l.startsWith("/usr/local/opt/"));
-    if (!dylib) throw new Error("readseek links no Homebrew dylib to break");
     const binary = join(home, "readseek");
     execFileSync("cp", [source, binary]);
-    execFileSync("install_name_tool", ["-change", dylib, `${dylib}.missing`, binary], { stdio: "ignore" });
-    execFileSync("codesign", ["--force", "--sign", "-", binary], { stdio: "ignore" });
     return { READSEEK_BINARY: binary };
   },
 };
 
 const child = process.argv.find((a) => a.startsWith("--scenario="))?.slice("--scenario=".length);
 if (child) {
-  const result = await scenarios[child]({ cwd: process.cwd() });
+  let result;
+  try {
+    result = await scenarios[child]({ cwd: process.cwd() });
+  } finally {
+    await closeActiveSessions();
+  }
   process.stdout.write(`\n@@SMOKE@@${JSON.stringify(result)}\n`);
   process.exit(0);
 }
