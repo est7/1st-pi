@@ -791,6 +791,243 @@ const scenarios = {
       await closeActiveSessions();
     }
 
+    // 6) A successful turn below the threshold followed by an agent_before_settle custom_message
+    // draft that pushes settled projected usage over 300k triggers compaction; without the draft it stays idle.
+    for (const addDraft of [true, false]) {
+      let compactCalls = 0;
+      const providerId = "smoke-boundary";
+      const modelId = "big-1m";
+      const { session } = await openSession(cwd, {}, {
+        extraExtensionFactories: [{
+          name: `boundary-draft-${addDraft}`,
+          factory: (pi) => {
+            pi.registerProvider(providerId, {
+              baseUrl: "http://127.0.0.1:1",
+              api: "anthropic-messages",
+              apiKey: "smoke-key",
+              models: [{
+                id: modelId, name: modelId, reasoning: false, input: ["text"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 1_000_000, maxTokens: 8192,
+              }],
+              streamSimple: (_model, context, opts) => {
+                const isAgentCall = opts?.maxTokens !== 2000 && Array.isArray(context?.messages) && context.messages.length > 1;
+                const tokens = isAgentCall ? 100_000 : 10;
+                const stream = createAssistantMessageEventStream();
+                queueMicrotask(() => {
+                  stream.push({
+                    type: "done",
+                    reason: "stop",
+                    message: {
+                      role: "assistant", content: [{ type: "text", text: isAgentCall ? "below threshold" : "Smoke Session" }],
+                      api: "anthropic-messages", provider: providerId, model: modelId,
+                      usage: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+                      stopReason: "stop", timestamp: Date.now(),
+                    },
+                  });
+                });
+                return stream;
+              },
+            });
+            pi.on("session_start", async (_e, ctx) => {
+              const m = ctx.modelRegistry.find(providerId, modelId);
+              if (m) await pi.setModel(m);
+            });
+            if (addDraft) {
+              let appended = false;
+              pi.on("agent_before_settle", () => {
+                if (appended) return;
+                appended = true;
+                // ~428k estimated tokens (~4 chars/token) added after the 100k turn.
+                return {
+                  entries: [{
+                    type: "custom_message",
+                    customType: "smoke-boundary-note",
+                    content: "z".repeat(1_715_000),
+                    display: false,
+                  }],
+                };
+              });
+            }
+            pi.on("session_before_compact", (_e, ctx) => {
+              compactCalls++;
+              return {
+                compaction: {
+                  summary: "smoke-summary",
+                  firstKeptEntryId: ctx.sessionManager.getBranch().at(-1)?.id,
+                  tokensBefore: 500_000,
+                },
+              };
+            });
+          },
+        }],
+      });
+      session.sessionManager.appendMessage({ role: "user", content: "seed ".repeat(25_000), timestamp: Date.now() - 2000 });
+      session.sessionManager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: "history ".repeat(25_000) }],
+        api: "anthropic-messages", provider: providerId, model: modelId,
+        usage: { input: 100_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 100_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "stop", timestamp: Date.now() - 1000,
+      });
+      await session.prompt("check boundary draft");
+      const expected = addDraft ? 1 : 0;
+      if (compactCalls !== expected) {
+        failures.push(`boundary draft (${addDraft}): expected ${expected} compaction(s), got ${compactCalls}`);
+      }
+      await closeActiveSessions();
+    }
+
+    return { failures };
+  },
+
+  // Real /goal runs on a 1M model must not have their continuation ticket aborted or stranded
+  // by proactive compaction (whether a session_before_compact hook cancels or allows compaction),
+  // and normal early compaction must resume once the Goal completes.
+  async largeContextCompactionGoal({ cwd }) {
+    const failures = [];
+    const { createAssistantMessageEventStream } = await import(
+      pathToFileURL(join(root, "node_modules/@earendil-works/pi-ai/dist/index.js")).href
+    );
+
+    async function runGoalCase(label, cancelCompaction) {
+      let agentCalls = 0;
+      let compactAttempts = 0;
+      let compactBeforeGoalComplete = 0;
+      let goalCompleted = false;
+      const settledAborted = [];
+      const providerId = "smoke-goal-large";
+      const modelId = "big-1m";
+      const { ui } = await recordingTuiContext();
+      const { session } = await openSession(cwd, { uiContext: ui, mode: "tui" }, {
+        extraExtensionFactories: [{
+          name: `goal-large-${label}`,
+          factory: (pi) => {
+            pi.registerProvider(providerId, {
+              baseUrl: "http://127.0.0.1:1",
+              api: "anthropic-messages",
+              apiKey: "smoke-key",
+              models: [{
+                id: modelId, name: modelId, reasoning: false, input: ["text"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 1_000_000, maxTokens: 8192,
+              }],
+              streamSimple: (_model, context, opts) => {
+                const isAgentCall = opts?.maxTokens !== 2000 && Array.isArray(context?.messages) && context.messages.length > 1;
+                const stream = createAssistantMessageEventStream();
+                if (!isAgentCall) {
+                  queueMicrotask(() => {
+                    stream.push({
+                      type: "done",
+                      reason: "stop",
+                      message: {
+                        role: "assistant", content: [{ type: "text", text: "Goal Smoke" }],
+                        api: "anthropic-messages", provider: providerId, model: modelId,
+                        usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+                        stopReason: "stop", timestamp: Date.now(),
+                      },
+                    });
+                  });
+                  return stream;
+                }
+                agentCalls++;
+                const step = agentCalls;
+                queueMicrotask(() => {
+                  let content;
+                  let stopReason = "stop";
+                  let tokens = 355_000;
+                  if (step === 1) {
+                    content = [{ type: "toolCall", id: "goal-ls-1", name: "ls", arguments: { path: cwd } }];
+                    stopReason = "toolUse";
+                    tokens = 350_000;
+                  } else if (step === 2) {
+                    // End iteration 1 above 300k without calling goal_complete so /goal schedules a continuation.
+                    content = [{ type: "text", text: "Inspected workspace; continuing toward goal." }];
+                  } else if (step === 3) {
+                    const activeGoalId = session.sessionManager.getBranch()
+                      .filter((e) => e.type === "custom" && e.customType === "goal-state")
+                      .at(-1)?.data?.goal?.id;
+                    content = [{
+                      type: "toolCall",
+                      id: "goal-done-1",
+                      name: "goal_complete",
+                      arguments: { goal_id: activeGoalId, evidence: "Checked workspace via ls and verified goal completion." },
+                    }];
+                    stopReason = "toolUse";
+                    goalCompleted = true;
+                  } else {
+                    content = [{ type: "text", text: "Goal complete report." }];
+                  }
+                  stream.push({
+                    type: "done",
+                    reason: stopReason,
+                    message: {
+                      role: "assistant", content, api: "anthropic-messages", provider: providerId, model: modelId,
+                      usage: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+                      stopReason, timestamp: Date.now(),
+                    },
+                  });
+                });
+                return stream;
+              },
+            });
+            pi.on("session_start", async (_e, ctx) => {
+              const m = ctx.modelRegistry.find(providerId, modelId);
+              if (m) await pi.setModel(m);
+            });
+            pi.on("agent_settled", (e) => { settledAborted.push(e.aborted); });
+            pi.on("session_before_compact", (_e, ctx) => {
+              compactAttempts++;
+              if (!goalCompleted) compactBeforeGoalComplete++;
+              if (cancelCompaction) return { cancel: true };
+              return {
+                compaction: {
+                  summary: "smoke-goal-summary",
+                  firstKeptEntryId: ctx.sessionManager.getBranch().at(-1)?.id,
+                  tokensBefore: 355_000,
+                },
+              };
+            });
+          },
+        }],
+      });
+      session.sessionManager.appendMessage({ role: "user", content: "seed ".repeat(25_000), timestamp: Date.now() - 2000 });
+      session.sessionManager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: "history ".repeat(25_000) }],
+        api: "anthropic-messages", provider: providerId, model: modelId,
+        usage: { input: 100_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 100_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "stop", timestamp: Date.now() - 1000,
+      });
+
+      await session.prompt("/goal verify large-context compaction coordination");
+      // Wait for pi-goal's deferred continuation, goal_complete, and final report to settle.
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        await session.waitForIdle();
+        const goalStates = session.sessionManager.getBranch()
+          .filter((e) => e.type === "custom" && e.customType === "goal-state")
+          .map((e) => e.data?.goal);
+        const lastNonNullGoal = goalStates.filter(Boolean).at(-1);
+        if (lastNonNullGoal?.status === "complete" && goalStates.at(-1) === null && agentCalls >= 4 && session.isIdle) break;
+        await new Promise((done) => setTimeout(done, 40));
+      }
+
+      const branch = session.sessionManager.getBranch();
+      const goalStates = branch.filter((e) => e.type === "custom" && e.customType === "goal-state").map((e) => e.data?.goal);
+      const lastNonNullGoal = goalStates.filter(Boolean).at(-1);
+      const continuations = branch.filter((e) => e.type === "custom_message" && e.customType === "pi-goal-continuation");
+
+      if (agentCalls < 4) failures.push(`${label}: expected >= 4 model requests through goal_complete + report, got ${agentCalls}`);
+      if (lastNonNullGoal?.status !== "complete") failures.push(`${label}: expected last persisted Goal status=complete, got ${JSON.stringify(lastNonNullGoal?.status)}`);
+      if (goalStates.at(-1) !== null) failures.push(`${label}: expected completed Goal to clear active goal-state to null, got ${JSON.stringify(goalStates.at(-1)?.status)}`);
+      if (settledAborted.some(Boolean)) failures.push(`${label}: unexpected aborted settlement(s): ${JSON.stringify(settledAborted)}`);
+      if (continuations.length !== 1) failures.push(`${label}: expected 1 pi-goal-continuation entry, got ${continuations.length}`);
+      if (compactBeforeGoalComplete !== 0) failures.push(`${label}: proactive compaction fired during active Goal handoff (${compactBeforeGoalComplete})`);
+      if (compactAttempts < 1) failures.push(`${label}: expected normal early compaction to resume once Goal completed, got ${compactAttempts}`);
+      await closeActiveSessions();
+    }
+
+    await runGoalCase("cancelled", true);
+    await runGoalCase("allowed", false);
     return { failures };
   },
 
@@ -873,6 +1110,119 @@ const scenarios = {
     await checkSetting("reserveTokens", { reserveTokens: 16384 }, 0);
     await checkSetting("modelOverride-match", { modelOverrides: { "smoke-optout/big-1m": { reserveTokens: 100_000 } } }, 0);
     await checkSetting("modelOverride-other", { modelOverrides: { "other/model": { reserveTokens: 100_000 } } }, 1);
+
+    // Virtual model opt-out must read the effective projected physical model (honoring
+    // context_edit omissions) rather than raw transcript history.
+    async function checkVirtualSetting(label, compactionConfig, omitB, expectedCalls) {
+      writeJson(settingsPath, { compaction: compactionConfig });
+      let compactCalls = 0;
+      const providerId = "smoke-virt";
+      const modelA = "phys-a";
+      const modelB = "phys-b";
+      const virtualId = "router-1m";
+      const { session } = await openSession(cwd, {}, {
+        extraExtensionFactories: [{
+          name: `virtual-optout-${label}`,
+          factory: (pi) => {
+            pi.registerProvider(providerId, {
+              baseUrl: "http://127.0.0.1:1",
+              api: "anthropic-messages",
+              apiKey: "smoke-key",
+              models: [
+                {
+                  id: modelA, name: modelA, reasoning: false, input: ["text"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 1_000_000, maxTokens: 8192,
+                },
+                {
+                  id: modelB, name: modelB, reasoning: false, input: ["text"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 1_000_000, maxTokens: 8192,
+                },
+              ],
+              streamSimple: (model, context, opts) => {
+                const isAgentCall = opts?.maxTokens !== 2000 && Array.isArray(context?.messages) && context.messages.length > 1;
+                const tokens = isAgentCall ? 475_000 : 10;
+                const stream = createAssistantMessageEventStream();
+                queueMicrotask(() => {
+                  stream.push({
+                    type: "done",
+                    reason: "stop",
+                    message: {
+                      role: "assistant",
+                      content: [{ type: "text", text: isAgentCall ? `routed-${model.id}` : "Virtual Smoke" }],
+                      api: "anthropic-messages",
+                      provider: providerId,
+                      model: model.id,
+                      usage: { input: tokens, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: tokens, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+                      stopReason: "stop",
+                      timestamp: Date.now(),
+                    },
+                  });
+                });
+                return stream;
+              },
+            });
+            pi.registerVirtualModel({
+              provider: providerId,
+              id: virtualId,
+              name: virtualId,
+              contextWindow: 1_000_000,
+              maxTokens: 8192,
+              route: (_req, ctx) => {
+                const target = ctx.modelRegistry.find(providerId, omitB ? modelB : modelA);
+                if (!target) throw new Error("missing physical model");
+                return { model: target, thinkingLevel: "off" };
+              },
+            });
+            pi.on("session_start", async (_e, ctx) => {
+              const vm = ctx.modelRegistry.find(providerId, virtualId);
+              if (vm) await pi.setModel(vm);
+            });
+            if (omitB) {
+              let omitted = false;
+              pi.on("agent_before_settle", (_event, ctx) => {
+                if (omitted) return;
+                const latestB = ctx.sessionManager.getBranch()
+                  .filter((e) => e.type === "message" && e.message.role === "assistant" && e.message.model === modelB)
+                  .at(-1);
+                if (!latestB) return;
+                omitted = true;
+                return { entries: [{ type: "context_edit", targetId: latestB.id, replacement: null }] };
+              });
+            }
+            pi.on("session_before_compact", (_e, ctx) => {
+              compactCalls++;
+              return {
+                compaction: {
+                  summary: "smoke-virtual-summary",
+                  firstKeptEntryId: ctx.sessionManager.getBranch().at(-1)?.id,
+                  tokensBefore: 475_000,
+                },
+              };
+            });
+          },
+        }],
+      });
+      // Seed an earlier projected A response carrying >300k estimated tokens (chars/4)
+      // because a context_edit causes Pi's estimateProjectedContextTokens to re-estimate from text.
+      session.sessionManager.appendMessage({ role: "user", content: "seed ".repeat(100_000), timestamp: Date.now() - 2000 });
+      session.sessionManager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: "history-a ".repeat(150_000) }],
+        api: "anthropic-messages", provider: providerId, model: modelA,
+        usage: { input: 475_000, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 475_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "stop", timestamp: Date.now() - 1000,
+      });
+      await session.prompt("check virtual projection");
+      if (compactCalls !== expectedCalls) {
+        failures.push(`${label}: expected ${expectedCalls} compaction(s), got ${compactCalls}`);
+      }
+      await closeActiveSessions();
+    }
+
+    await checkVirtualSetting("virtual-omitted-B-override-A", { modelOverrides: { "smoke-virt/phys-a": { reserveTokens: 100_000 } } }, true, 0);
+    await checkVirtualSetting("virtual-omitted-B-override-B", { modelOverrides: { "smoke-virt/phys-b": { reserveTokens: 100_000 } } }, true, 1);
+    await checkVirtualSetting("virtual-direct-A-override-A", { modelOverrides: { "smoke-virt/phys-a": { reserveTokens: 100_000 } } }, false, 0);
     return { failures };
   },
 
@@ -1248,6 +1598,7 @@ const setups = {
     writeJson(join(agentDir, "mcp.json"), { autoEnableCodemode: "yes", mcpServers: {} });
   },
   largeContextCompaction: () => {},
+  largeContextCompactionGoal: () => {},
   largeContextCompactionOptOut: () => {},
   readseek: () => {},
   tui: () => {},

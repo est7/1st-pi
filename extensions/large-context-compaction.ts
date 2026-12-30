@@ -9,15 +9,16 @@
  * When the active model's context window is at least 500k tokens and the user
  * has not explicitly configured `compaction.enabled === false`,
  * `compaction.reserveTokens`, or `compaction.modelOverrides["<provider>/<id>"]`,
- * this extension triggers `ctx.compact()` once context usage reaches
- * `min(300_000, floor(contextWindow * 0.5))`.
+ * this extension triggers `ctx.compact()` once settled projected context usage
+ * reaches `min(300_000, floor(contextWindow * 0.5))`.
  *
- * Because `ctx.compact()` aborts an in-flight agent run, compaction is armed on
- * `turn_end` and awaited inside `agent_settled` (not aborted, idle, no pending
- * messages) so multi-turn tool loops, subagents, and continuations finish
- * cleanly, and any subsequent or deferred prompt runs on the compacted context
- * without colliding with an in-progress compaction. If `turn_end` is dispatched
- * while already idle, compaction runs immediately.
+ * Because `ctx.compact()` aborts an in-flight agent run, compaction is awaited
+ * inside `agent_settled` after a successful turn (not aborted, idle, no pending
+ * messages) so multi-turn tool loops, subagents, boundary context additions
+ * (`agent_before_settle`), and subsequent/deferred prompts finish cleanly.
+ * While an active `/goal` continuation owns the workflow mutex, early
+ * compaction defers during that handoff so a cancelled or failed compaction
+ * cannot cancel the Goal continuation ticket and strand the Goal.
  */
 
 import type { ExtensionAPI, ExtensionContext, SessionEntry, TurnEndEvent } from "@earendil-works/pi-coding-agent";
@@ -26,6 +27,10 @@ const MIN_LARGE_CONTEXT_WINDOW = 500_000;
 const TARGET_COMPACT_TOKENS = 300_000;
 const RETRY_BACKOFF_TOKENS = 50_000;
 const VIRTUAL_MODEL_API = "pi-virtual";
+const WORKFLOW_MUTEX_CHANNEL = "workflow:mutex:v1";
+const AGENT_WORKFLOW_GROUP = "agent-workflow";
+const GOAL_STATE_ENTRY_TYPE = "goal-state";
+const LEGACY_GOALS_STATE_ENTRY_TYPE = "goals-state";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -36,16 +41,36 @@ export function largeContextCompactThreshold(contextWindow: number): number | un
 	return Math.min(TARGET_COMPACT_TOKENS, Math.floor(contextWindow * 0.5));
 }
 
-function lastSuccessfulPhysicalModelKey(entries: readonly SessionEntry[]): string | undefined {
-	for (let i = entries.length - 1; i >= 0; i--) {
-		const entry = entries[i];
-		if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-		const { api, provider, model, stopReason } = entry.message;
-		if (stopReason === "error" || stopReason === "aborted" || api === VIRTUAL_MODEL_API) continue;
-		if (typeof provider === "string" && typeof model === "string") {
-			return `${provider}/${model}`;
+function physicalModelKeyFromAssistant(message: unknown): string | undefined {
+	if (!isPlainObject(message) || message.role !== "assistant") return undefined;
+	if (message.stopReason === "error" || message.stopReason === "aborted" || message.api === VIRTUAL_MODEL_API) {
+		return undefined;
+	}
+	if (typeof message.provider === "string" && typeof message.model === "string") {
+		return `${message.provider}/${message.model}`;
+	}
+	return undefined;
+}
+
+function lastSuccessfulPhysicalModelKey(ctx: ExtensionContext): string | undefined {
+	const manager = ctx.sessionManager as ExtensionContext["sessionManager"] & {
+		buildSessionProjection?: () => { messages: readonly unknown[] };
+	};
+	if (typeof manager.buildSessionProjection === "function") {
+		const messages = manager.buildSessionProjection().messages;
+		for (let i = messages.length - 1; i >= 0; i--) {
+			const key = physicalModelKeyFromAssistant(messages[i]);
+			if (key !== undefined) return key;
 		}
 		return undefined;
+	}
+
+	const entries = ctx.sessionManager.getBranch();
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const entry = entries[i];
+		if (entry.type !== "message") continue;
+		const key = physicalModelKeyFromAssistant(entry.message);
+		if (key !== undefined) return key;
 	}
 	return undefined;
 }
@@ -66,13 +91,66 @@ function hasExplicitCompactionOptOut(pi: ExtensionAPI, ctx: ExtensionContext): b
 	const selectedKey = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 	if (hasModelOverride(overrides, selectedKey)) return true;
 
-	// Virtual models route to a physical model recorded on the latest successful response.
+	// Virtual models route to a physical model reflected in Pi's projected session messages.
 	if (ctx.model?.api === VIRTUAL_MODEL_API) {
-		const routedKey = lastSuccessfulPhysicalModelKey(ctx.sessionManager.getBranch());
+		const routedKey = lastSuccessfulPhysicalModelKey(ctx);
 		if (routedKey !== selectedKey && hasModelOverride(overrides, routedKey)) return true;
 	}
 
 	return false;
+}
+
+function isUnqueuedGoalStateData(data: unknown): data is Record<string, unknown> {
+	return (
+		isPlainObject(data) &&
+		!Object.hasOwn(data, "queue") &&
+		!Object.hasOwn(data, "pendingAction") &&
+		!Object.hasOwn(data, "pendingUnshift")
+	);
+}
+
+function isActiveNonWaitingGoal(goal: unknown): boolean {
+	return isPlainObject(goal) && goal.status === "active" && (goal.waiting === undefined || goal.waiting === null);
+}
+
+function hasPersistedActiveGoal(entries: readonly SessionEntry[]): boolean {
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const entry = entries[i];
+		if (entry.type !== "custom" || entry.customType !== GOAL_STATE_ENTRY_TYPE) continue;
+		if (!isUnqueuedGoalStateData(entry.data) || Object.hasOwn(entry.data, "goals")) return false;
+		return isActiveNonWaitingGoal(entry.data.goal);
+	}
+	for (let i = entries.length - 1; i >= 0; i--) {
+		const entry = entries[i];
+		if (entry.type !== "custom" || entry.customType !== LEGACY_GOALS_STATE_ENTRY_TYPE) continue;
+		if (!isUnqueuedGoalStateData(entry.data)) return false;
+		const plural = Object.hasOwn(entry.data, "goals");
+		if (plural && Object.hasOwn(entry.data, "goal")) return false;
+		const goals = plural ? entry.data.goals : [entry.data.goal];
+		if (!Array.isArray(goals)) return false;
+		const unfinished = goals.filter((goal) => isPlainObject(goal) && goal.status !== "complete");
+		return unfinished.length === 1 && isActiveNonWaitingGoal(unfinished[0]);
+	}
+	return false;
+}
+
+function isWorkflowMutexBusy(pi: ExtensionAPI, ctx: ExtensionContext): boolean {
+	const attempt = { session: ctx.sessionManager, group: AGENT_WORKFLOW_GROUP, busy: false };
+	try {
+		pi.events.emit(WORKFLOW_MUTEX_CHANNEL, attempt);
+	} catch {
+		return false;
+	}
+	return attempt.busy === true;
+}
+
+/**
+ * `pi-goal` cancels its continuation ticket inside `session_before_compact` and
+ * does not restore it on cancel/error. Defer early compaction while an active
+ * non-waiting Goal owns the workflow mutex so its continuation handoff stays intact.
+ */
+function hasActiveGoalContinuation(pi: ExtensionAPI, ctx: ExtensionContext): boolean {
+	return isWorkflowMutexBusy(pi, ctx) && hasPersistedActiveGoal(ctx.sessionManager.getBranch());
 }
 
 function isFailedOrAbortedTurn(event: TurnEndEvent): boolean {
@@ -85,11 +163,24 @@ function isFailedOrAbortedTurn(event: TurnEndEvent): boolean {
 	return false;
 }
 
+/**
+ * After a non-error `goal_complete` tool result, `pi-goal` dispatches a deferred
+ * final-report turn during `agent_settled` and cancels it if a manual compaction
+ * aborts/fails. Defer early compaction until the final report settles.
+ */
+function isGoalCompletionTurn(event: TurnEndEvent): boolean {
+	const toolResults = (event as { toolResults?: readonly unknown[] }).toolResults;
+	if (!Array.isArray(toolResults)) return false;
+	return toolResults.some(
+		(result) => isPlainObject(result) && result.toolName === "goal_complete" && result.isError !== true,
+	);
+}
+
 export default function largeContextCompaction(pi: ExtensionAPI): void {
 	let sessionGeneration = 0;
 	let disposed = false;
 	let compacting = false;
-	let pendingCompact = false;
+	let lastTurnSucceeded = false;
 	let lastAttemptedLeafId: string | null | undefined;
 	let retryAfterTokens: number | undefined;
 	let activeCompactionResolve: (() => void) | undefined;
@@ -103,7 +194,7 @@ export default function largeContextCompaction(pi: ExtensionAPI): void {
 	const resetSessionState = () => {
 		sessionGeneration++;
 		compacting = false;
-		pendingCompact = false;
+		lastTurnSucceeded = false;
 		lastAttemptedLeafId = undefined;
 		retryAfterTokens = undefined;
 		finishPendingCompactionWait();
@@ -133,7 +224,7 @@ export default function largeContextCompaction(pi: ExtensionAPI): void {
 	const triggerCompaction = (ctx: ExtensionContext, tokens: number): Promise<void> => {
 		const generation = sessionGeneration;
 		compacting = true;
-		pendingCompact = false;
+		lastTurnSucceeded = false;
 		lastAttemptedLeafId = ctx.sessionManager.getLeafId();
 
 		return new Promise<void>((resolve) => {
@@ -184,48 +275,49 @@ export default function largeContextCompaction(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_tree", () => {
-		pendingCompact = false;
+		lastTurnSucceeded = false;
 		lastAttemptedLeafId = undefined;
 		retryAfterTokens = undefined;
 	});
 
 	pi.on("agent_start", () => {
-		pendingCompact = false;
+		lastTurnSucceeded = false;
 	});
 
 	pi.on("session_before_compact", () => {
-		pendingCompact = false;
+		lastTurnSucceeded = false;
 	});
 
 	pi.on("session_compact", () => {
-		pendingCompact = false;
+		lastTurnSucceeded = false;
 		lastAttemptedLeafId = undefined;
 		retryAfterTokens = undefined;
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
-		if (isFailedOrAbortedTurn(event)) {
-			pendingCompact = false;
+		if (isFailedOrAbortedTurn(event) || isGoalCompletionTurn(event)) {
+			lastTurnSucceeded = false;
 			return;
 		}
-		const tokens = evaluateTokensToCompact(ctx);
-		if (tokens === undefined) return;
+		lastTurnSucceeded = true;
 
 		if (ctx.isIdle()) {
-			if (!ctx.hasPendingMessages()) await triggerCompaction(ctx, tokens);
-			return;
+			if (ctx.hasPendingMessages() || hasActiveGoalContinuation(pi, ctx)) return;
+			const tokens = evaluateTokensToCompact(ctx);
+			if (tokens !== undefined) await triggerCompaction(ctx, tokens);
 		}
-		// Defer until agent_settled so ctx.compact()'s abort() never interrupts an
-		// active multi-turn tool loop, marks a subagent run aborted, or skips continuations.
-		pendingCompact = true;
 	});
 
 	pi.on("agent_settled", async (event, ctx) => {
-		if (!pendingCompact) return;
-		pendingCompact = false;
+		const shouldCheck = lastTurnSucceeded;
+		lastTurnSucceeded = false;
+		if (!shouldCheck) return;
 		if ((event as { aborted?: boolean }).aborted === true) return;
 		if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
+		if (hasActiveGoalContinuation(pi, ctx)) return;
 
+		// Evaluate settled projected usage so boundary additions committed during
+		// agent_before_settle (e.g. custom_message drafts) are accounted for.
 		const tokens = evaluateTokensToCompact(ctx);
 		if (tokens === undefined) return;
 		await triggerCompaction(ctx, tokens);
