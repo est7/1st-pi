@@ -74,6 +74,7 @@
       "./extensions/packages/workflow.ts",
       "./extensions/packages/everforest.ts",
       "./extensions/everforest-defaults.ts",
+      "./extensions/mcp-defaults.ts",
       "./extensions/custom-header.ts",
       "./extensions/packages/safety-net.ts",
       "./extensions/packages/tidy.ts",

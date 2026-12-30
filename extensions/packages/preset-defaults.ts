@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
@@ -47,6 +47,33 @@ function mergeJsonObject(path: string, patch: (current: JsonObject) => JsonObjec
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, `${JSON.stringify(patch(current), null, 2)}\n`, "utf-8");
   return true;
+}
+
+function isPlainObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Atomically publishes UTF-8 JSON to `path` via a same-directory exclusive temp
+ * file + rename. Preserves existing symlink targets and file permission bits.
+ */
+function writeJsonAtomically(path: string, document: JsonObject, indent = "  "): boolean {
+  const existingLink = lstatSync(path, { throwIfNoEntry: false });
+  const target = existingLink?.isSymbolicLink() ? realpathSync(path) : path;
+  const existingStats = lstatSync(target, { throwIfNoEntry: false });
+  if (existingStats && !existingStats.isFile()) return false;
+  const dir = dirname(target);
+  mkdirSync(dir, { recursive: true });
+  const mode = existingStats !== undefined ? existingStats.mode & 0o777 : 0o600;
+  const tmpPath = join(dir, `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify(document, null, indent)}\n`, { encoding: "utf-8", flag: "wx", mode });
+    if (existingStats !== undefined) chmodSync(tmpPath, mode);
+    renameSync(tmpPath, target);
+    return true;
+  } finally {
+    rmSync(tmpPath, { force: true });
+  }
 }
 
 /**
@@ -279,6 +306,80 @@ export function migrateRetiredPlanModeTools(): void {
   }
 }
 
+type McpJsonFileResult =
+  | { kind: "missing" }
+  | { kind: "invalid" }
+  | { kind: "ok"; object: JsonObject; indent: string };
+
+const STRICT_UTF8_BOM_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+/**
+ * Reads an `mcp.json` file strictly enough to match Pi's own loader: refuses
+ * non-regular files (such as FIFOs or dangling symlinks), invalid UTF-8,
+ * malformed JSON, non-object roots, and non-object `mcpServers`.
+ */
+export function readMcpJsonFile(path: string): McpJsonFileResult {
+  if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return { kind: "missing" };
+  try {
+    const stats = statSync(path);
+    if (!stats.isFile()) return { kind: "invalid" };
+    const text = STRICT_UTF8_BOM_DECODER.decode(readFileSync(path));
+    const parsed: unknown = JSON.parse(text);
+    if (!isPlainObject(parsed)) return { kind: "invalid" };
+    if (parsed.mcpServers !== undefined && !isPlainObject(parsed.mcpServers)) return { kind: "invalid" };
+    const indent = (/^([ \t]+)\S/m.exec(text)?.[1]) || "  ";
+    return { kind: "ok", object: parsed, indent };
+  } catch {
+    return { kind: "invalid" };
+  }
+}
+
+function readMcpAutoEnableCodemode(path: string): boolean | undefined {
+  const file = readMcpJsonFile(path);
+  if (file.kind !== "ok") return undefined;
+  return typeof file.object.autoEnableCodemode === "boolean" ? file.object.autoEnableCodemode : undefined;
+}
+
+/**
+ * Pi's built-in MCP extension defaults `autoEnableCodemode` to true, activating
+ * `codemode` whenever any MCP server omits `exposure`. 1st-pi defaults it to
+ * false in `<agentDir>/mcp.json` while unset (preserving explicit global or
+ * project booleans, and leaving malformed or invalid files untouched) and pairs
+ * it with a `tool_search` fallback in `extensions/mcp-defaults.ts`.
+ */
+export const mcpAutoEnableCodemodeDisabled: PersistedPresetDefault<boolean> = {
+  id: "mcp.autoEnableCodemode",
+  value: false,
+  read: (cwd) =>
+    readMcpAutoEnableCodemode(join(cwd, ".pi", "mcp.json")) ??
+    readMcpAutoEnableCodemode(join(getAgentDir(), "mcp.json")),
+  write: (value) => writeGlobalMcpAutoEnableCodemode(value),
+};
+
+function writeGlobalMcpAutoEnableCodemode(value: boolean): boolean {
+  const path = join(getAgentDir(), "mcp.json");
+  const file = readMcpJsonFile(path);
+  if (file.kind === "invalid") return false;
+  if (file.kind === "ok" && file.object.autoEnableCodemode !== undefined) return false;
+  const current = file.kind === "ok" ? file.object : {};
+  const indent = file.kind === "ok" ? file.indent : "  ";
+  return writeJsonAtomically(path, { ...current, autoEnableCodemode: value }, indent);
+}
+
+/**
+ * Persists `autoEnableCodemode: false` in global `<agentDir>/mcp.json` when
+ * unset, ignoring any project `.pi/mcp.json` (used on `session_start` for
+ * untrusted projects where Pi ignores `.pi/mcp.json`).
+ */
+export function ensureGlobalMcpAutoEnableCodemodeDefault(): void {
+  try {
+    if (readMcpAutoEnableCodemode(join(getAgentDir(), "mcp.json")) !== undefined) return;
+    writeGlobalMcpAutoEnableCodemode(false);
+  } catch {
+    // Non-fatal: Pi's built-in MCP extension reports its own config errors.
+  }
+}
+
 /** Every persisted preset default; smoke derives its fresh and preserve cases from this list. */
 export const PERSISTED_PRESET_DEFAULTS: readonly PersistedPresetDefault[] = [
   subagentsWorkflowsDisabled,
@@ -286,6 +387,7 @@ export const PERSISTED_PRESET_DEFAULTS: readonly PersistedPresetDefault[] = [
   fffOverrideMode,
   readseekOverrideToolsDefault,
   planModeToolsDefault,
+  mcpAutoEnableCodemodeDisabled,
 ];
 
 /** Applies `preset` unless the user already chose. Read and write failures are non-fatal. */

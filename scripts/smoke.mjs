@@ -33,11 +33,11 @@ const importTs = async (relativePath) => {
 const activeSessions = [];
 const BUILTIN_EXTENSION_PATHS = ["builtin:codemode", "builtin:tool-search", "builtin:mcp"];
 
-async function openSession(cwd, bindings = {}) {
+async function openSession(cwd, bindings = {}, options = {}) {
   const sdk = await import(pathToFileURL(join(root, "node_modules/@earendil-works/pi-coding-agent/dist/index.js")).href);
   const agentDir = sdk.getAgentDir();
   const eventBus = sdk.createEventBus();
-  const settingsManager = sdk.SettingsManager.create(cwd, agentDir);
+  const settingsManager = sdk.SettingsManager.create(cwd, agentDir, options.projectTrusted === undefined ? undefined : { projectTrusted: options.projectTrusted });
   const resourceLoader = new sdk.DefaultResourceLoader({
     cwd,
     agentDir,
@@ -53,7 +53,12 @@ async function openSession(cwd, bindings = {}) {
   });
   await resourceLoader.reload();
   const { session } = await sdk.createAgentSession({
-    cwd, agentDir, settingsManager, resourceLoader, sessionManager: sdk.SessionManager.inMemory(),
+    cwd,
+    agentDir,
+    settingsManager,
+    resourceLoader,
+    sessionManager: sdk.SessionManager.inMemory(),
+    ...(options.tools ? { tools: options.tools } : {}),
   });
   activeSessions.push(session);
   await session.bindExtensions(bindings);
@@ -211,6 +216,7 @@ const scenarios = {
       if (actual !== JSON.stringify(EXPLICIT[preset.id])) failures.push(`explicit ${preset.id} changed to ${actual}`);
     }
     if (readJson(join(agentDir, "subagents.json")).keep !== "me") failures.push("unrelated subagents.json keys lost");
+    if (readJson(join(agentDir, "mcp.json")).keep !== "me") failures.push("unrelated mcp.json keys lost");
     if (existsSync(join(process.env.HOME, ".pi/agent/settings.json"))) failures.push("readseek default written globally despite a project-level choice");
     if (existsSync(join(agentDir, "pi-fff.json"))) failures.push("pi-fff.json written despite PI_FFF_MODE");
     const owner = (name) => session.getAllTools().find((t) => t.name === name)?.sourceInfo?.path;
@@ -332,6 +338,7 @@ const scenarios = {
     const { agentDir } = await openSession(cwd);
     const failures = [];
     if (existsSync(join(agentDir, "subagents.json"))) failures.push(`global subagents.json written despite project choice: ${readFileSync(join(agentDir, "subagents.json"), "utf8")}`);
+    if (existsSync(join(agentDir, "mcp.json"))) failures.push(`global mcp.json written despite project choice: ${readFileSync(join(agentDir, "mcp.json"), "utf8")}`);
     return { failures };
   },
 
@@ -339,10 +346,99 @@ const scenarios = {
   async malformed({ cwd }) {
     await openSession(cwd);
     const failures = [];
-    for (const path of [join(process.env.PI_CODING_AGENT_DIR, "pi-fff.json"), join(process.env.HOME, ".pi/agent/settings.json")]) {
+    for (const path of [
+      join(process.env.PI_CODING_AGENT_DIR, "pi-fff.json"),
+      join(process.env.PI_CODING_AGENT_DIR, "mcp.json"),
+      join(process.env.HOME, ".pi/agent/settings.json"),
+    ]) {
       if (readFileSync(path, "utf8") !== MALFORMED) failures.push(`malformed ${path} was rewritten`);
     }
     return { failures };
+  },
+
+  // With an indirect (default `codemode` exposure) MCP server and unset
+  // `autoEnableCodemode`, 1st-pi persists `autoEnableCodemode: false`, keeps
+  // `codemode` inactive, activates `tool_search` without warning, and
+  // `tool_search` can discover and load the server's tool.
+  async mcpFallback({ cwd }) {
+    const failures = [];
+    const warnings = [];
+    const { ui } = await recordingTuiContext();
+    ui.notify = (message, level) => { if (level === "warning" || level === "error") warnings.push(message); };
+    const { session, agentDir } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+    const saved = readJson(join(agentDir, "mcp.json"));
+    if (saved.autoEnableCodemode !== false) failures.push(`expected autoEnableCodemode=false in mcp.json, got ${JSON.stringify(saved.autoEnableCodemode)}`);
+    if (!saved.mcpServers?.dummy) failures.push("existing mcpServers.dummy was lost");
+    const active = session.getActiveToolNames();
+    if (active.includes("codemode")) failures.push("codemode was activated despite default autoEnableCodemode=false");
+    if (!active.includes("tool_search")) failures.push("tool_search was not activated as fallback for indirect MCP tools");
+    if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected unreachable-MCP warning: ${warnings.join("; ")}`);
+    if (!(await waitForTools(session, ["mcp__dummy__ping"]))) {
+      failures.push("mock MCP server tool mcp__dummy__ping did not register within timeout");
+    } else {
+      const searchTool = session.state.tools.find((t) => t.name === "tool_search");
+      const found = await searchTool.execute("ts1", { query: "ping" });
+      if (!text(found).includes("mcp__dummy__ping")) failures.push(`tool_search did not load mcp__dummy__ping: ${text(found)}`);
+      if (!session.getActiveToolNames().includes("mcp__dummy__ping")) failures.push("mcp__dummy__ping was not activated after tool_search");
+    }
+    return { failures };
+  },
+
+  // Explicit `autoEnableCodemode: true` preserves codemode activation and does
+  // not activate tool_search alongside it.
+  async mcpExplicitAutoEnableCodemode({ cwd }) {
+    const failures = [];
+    const warnings = [];
+    const { ui } = await recordingTuiContext();
+    ui.notify = (message, level) => { if (level === "warning" || level === "error") warnings.push(message); };
+    const { session, agentDir } = await openSession(cwd, { uiContext: ui, mode: "tui" });
+    if (readJson(join(agentDir, "mcp.json")).autoEnableCodemode !== true) failures.push("explicit autoEnableCodemode=true was overwritten");
+    const active = session.getActiveToolNames();
+    if (!active.includes("codemode")) failures.push("explicit autoEnableCodemode=true did not activate codemode");
+    if (active.includes("tool_search")) failures.push("tool_search was unexpectedly activated while explicit autoEnableCodemode=true activated codemode");
+    if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected warning: ${warnings.join("; ")}`);
+    return { failures };
+  },
+
+  // Explicit `--tools +codemode` stays active and does not activate tool_search,
+  // while unset `autoEnableCodemode` still defaults to false in mcp.json.
+  async mcpExplicitCodemodeTool({ cwd }) {
+    const failures = [];
+    const warnings = [];
+    const { ui } = await recordingTuiContext();
+    ui.notify = (message, level) => { if (level === "warning" || level === "error") warnings.push(message); };
+    const { session, agentDir } = await openSession(cwd, { uiContext: ui, mode: "tui" }, { tools: ["+codemode"] });
+    if (readJson(join(agentDir, "mcp.json")).autoEnableCodemode !== false) failures.push("expected default autoEnableCodemode=false in mcp.json");
+    const active = session.getActiveToolNames();
+    if (!active.includes("codemode")) failures.push("explicit --tools +codemode did not stay active");
+    if (active.includes("tool_search")) failures.push("tool_search was unexpectedly activated while codemode was explicitly active");
+    if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected warning: ${warnings.join("; ")}`);
+    return { failures };
+  },
+
+  // An untrusted project's `.pi/mcp.json` cannot suppress the global default or
+  // enable codemode for global MCP servers.
+  async mcpUntrustedProject({ cwd }) {
+    const failures = [];
+    const warnings = [];
+    const { ui } = await recordingTuiContext();
+    ui.notify = (message, level) => { if (level === "warning" || level === "error") warnings.push(message); };
+    const { session, agentDir } = await openSession(cwd, { uiContext: ui, mode: "tui" }, { projectTrusted: false });
+    if (readJson(join(agentDir, "mcp.json")).autoEnableCodemode !== false) failures.push("untrusted project suppressed global autoEnableCodemode=false");
+    const active = session.getActiveToolNames();
+    if (active.includes("codemode")) failures.push("untrusted project enabled codemode");
+    if (!active.includes("tool_search")) failures.push("tool_search fallback did not activate in untrusted project");
+    if (warnings.some((w) => /neither is active/i.test(w))) failures.push(`unexpected warning: ${warnings.join("; ")}`);
+    return { failures };
+  },
+
+  // A non-boolean `autoEnableCodemode` in mcp.json is invalid user config and
+  // must stay byte-for-byte untouched.
+  async mcpInvalidConfig({ cwd }) {
+    const path = join(process.env.PI_CODING_AGENT_DIR, "mcp.json");
+    const before = readFileSync(path);
+    await openSession(cwd);
+    return { failures: readFileSync(path).equals(before) ? [] : ["invalid mcp.json autoEnableCodemode was rewritten"] };
   },
 
   async readseek({ cwd }) {
@@ -578,6 +674,44 @@ const EXPLICIT = {
   "fff.mode": "tools-only",
   "readseek.overrideTools": [],
   "plan-mode.defaultPlanTools": [],
+  "mcp.autoEnableCodemode": true,
+};
+const MOCK_MCP_SERVER = `import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: msg.params?.protocolVersion ?? "2024-11-05",
+        capabilities: { tools: {} },
+        serverInfo: { name: "dummy", version: "0.0.1" },
+      },
+    }) + "\\n");
+  } else if (msg.method === "tools/list") {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        tools: [{
+          name: "ping",
+          description: "Ping diagnostic tool for smoke test",
+          inputSchema: { type: "object", properties: {} },
+        }],
+      },
+    }) + "\\n");
+  } else if (msg.id !== undefined) {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: {} }) + "\\n");
+  }
+});
+`;
+const writeMockMcpServer = (home) => {
+  const path = join(home, "mock-mcp-server.mjs");
+  writeFileSync(path, MOCK_MCP_SERVER);
+  return { command: process.execPath, args: [path] };
 };
 const MALFORMED = "{ not json\n";
 // No defaultPlanTools: the preset would have something to add, and must not.
@@ -595,14 +729,34 @@ const setups = {
     writeJson(join(agentDir, "workflows/settings.json"), { keywordTriggerEnabled: EXPLICIT["workflows.keywordTriggerEnabled"] });
     writeJson(join(cwd, ".pi/settings.json"), { readseek: { overrideTools: EXPLICIT["readseek.overrideTools"] } });
     writeJson(join(agentDir, "pi-plan-mode.json"), { defaultPlanTools: EXPLICIT["plan-mode.defaultPlanTools"] });
+    writeJson(join(agentDir, "mcp.json"), { autoEnableCodemode: EXPLICIT["mcp.autoEnableCodemode"], keep: "me" });
     return { PI_FFF_MODE: EXPLICIT["fff.mode"] };
   },
-  project: (_agentDir, cwd) => writeJson(join(cwd, ".pi/subagents.json"), { workflowsEnabled: true }),
+  project: (_agentDir, cwd) => {
+    writeJson(join(cwd, ".pi/subagents.json"), { workflowsEnabled: true });
+    writeJson(join(cwd, ".pi/mcp.json"), { autoEnableCodemode: true });
+  },
   malformed: (agentDir, _cwd, home) => {
-    for (const path of [join(agentDir, "pi-fff.json"), join(home, ".pi/agent/settings.json")]) {
+    for (const path of [join(agentDir, "pi-fff.json"), join(agentDir, "mcp.json"), join(home, ".pi/agent/settings.json")]) {
       mkdirSync(resolve(path, ".."), { recursive: true });
       writeFileSync(path, MALFORMED);
     }
+  },
+  mcpFallback: (agentDir, _cwd, home) => {
+    writeJson(join(agentDir, "mcp.json"), { mcpServers: { dummy: writeMockMcpServer(home) } });
+  },
+  mcpExplicitAutoEnableCodemode: (agentDir, _cwd, home) => {
+    writeJson(join(agentDir, "mcp.json"), { autoEnableCodemode: true, mcpServers: { dummy: writeMockMcpServer(home) } });
+  },
+  mcpExplicitCodemodeTool: (agentDir, _cwd, home) => {
+    writeJson(join(agentDir, "mcp.json"), { mcpServers: { dummy: writeMockMcpServer(home) } });
+  },
+  mcpUntrustedProject: (agentDir, cwd, home) => {
+    writeJson(join(agentDir, "mcp.json"), { mcpServers: { dummy: writeMockMcpServer(home) } });
+    writeJson(join(cwd, ".pi/mcp.json"), { autoEnableCodemode: true });
+  },
+  mcpInvalidConfig: (agentDir) => {
+    writeJson(join(agentDir, "mcp.json"), { autoEnableCodemode: "yes", mcpServers: {} });
   },
   readseek: () => {},
   tui: () => {},

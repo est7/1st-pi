@@ -188,7 +188,7 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - `pi-cache-optimizer`：只用自己的 `pi-cache-stats` status key 在 Everforest footer 中显示 cache 统计，不设置 footer、editor 或 title。统计 shard 与 `pi-cache-optimizer-config.json` 写在 Pi agent 目录；正常运行不修改 `models.json`，只有交互确认后的 `/cache-optimizer fix` 与 `/cache-optimizer rollback` 会改（自动带时间戳备份）。它会在进程内把 `PI_CACHE_RETENTION` 设为 `long`，并对不支持长缓存的 provider 去掉该参数；`/cache-optimizer disable` 关闭当前进程的运行时优化。preset 的 adapter 不会覆盖你在启动 Pi 前显式设置的 `PI_CACHE_RETENTION`（例如 `PI_CACHE_RETENTION=short` 保持 short），未设置时仍是 long
 - `@tmustier/pi-session-recap`：不注册工具，只用自己的 widget/status key。会开启终端 focus reporting（DECSET `?1004`），并用当前 provider 的认证调用较便宜的模型（Anthropic 优先 Haiku、GPT 优先 Luna，没有时用当前模型）生成 recap，因此离开终端时会产生少量模型请求。recap 以 `session-recap` custom entry 存入 session，不发送给主模型。可用 `--recap-disable`、`--recap-disable-focus`、`--recap-away-seconds`、`--recap-model` 调整。已知交互问题：Pi 的 fullscreen TUI 自己也会开关 DECSET `?1004`，在 `/settings` 里从 fullscreen 切到 regular 会关掉 focus reporting，而 recap 仍以为它在工作并跳过 idle fallback，于是自动 recap 不再触发（`/reload` 或新 session 会恢复；regular 启动时 recap 是唯一 owner，正常）。要避开就在 regular 下用 `--recap-disable-focus`，让 idle fallback 负责
 - Pi built-ins：`bash`、`ls` 的执行及工具展开时的原生渲染
-- Pi 内置 MCP：负责 MCP servers、`/mcp` 与 `pi mcp add/list`，读取 `~/.pi/agent/mcp.json` 与 `.pi/mcp.json`。preset 不再捆绑 `pi-mcp-adapter`；原先放在 `.mcp.json` 或 `~/.config/mcp/mcp.json` 的 servers 需要移入上述文件。曾加载 0.3.0 的用户，`settings.json` 的 `extensions` 中可能残留 adapter 写入的 `-builtin:mcp`，需在 `pi config` → Built-in 重新开启 MCP
+- Pi 内置 MCP：负责 MCP servers、`/mcp` 与 `pi mcp add/list`，读取 `~/.pi/agent/mcp.json` 与 `.pi/mcp.json`。preset 默认在未显式配置时写入 `"autoEnableCodemode": false`，并在 `codemode` 未激活且存在间接（`codemode`/`deferred`）MCP 工具时自动启用 `tool_search`，使 MCP 工具保持可发现、可调用且不弹告警；显式设置 `"autoEnableCodemode": true` 或 `--tools +codemode` 时均完全保留用户选择。preset 不再捆绑 `pi-mcp-adapter`；原先放在 `.mcp.json` 或 `~/.config/mcp/mcp.json` 的 servers 需要移入上述文件。曾加载 0.3.0 的用户，`settings.json` 的 `extensions` 中可能残留 adapter 写入的 `-builtin:mcp`，需在 `pi config` → Built-in 重新开启 MCP
 - Tasks、Subagents、Workflows、Goal、BTW、Context 与 Memory：继续使用各 package 自己的领域 UI；`workflow` tool 只由 `@quintinshaw/pi-dynamic-workflows` 提供
 
 `pi-tool-display` 已移除，因为它会注册同名的 `read/edit/write/find/grep` overrides，与 Readseek/FFF 形成双重 owner。
@@ -215,12 +215,14 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 | pi-subagents `workflowsEnabled` | `false` | `~/.pi/agent/subagents.json` | 全局或项目 `subagents.json` 中的 `true`/`false` |
 | Workflow `keywordTriggerEnabled` | `false` | workflow 全局 `settings.json` | 全局或项目 workflow 设置中的 `true`/`false` |
 | pi-plan-mode `defaultPlanTools` | `read`、`readSeek_tree`/`_grep`、`mcp__readseek__def`/`_refs`/`_search`、`grep`、`find`、`ls`、`bash` | 只写 `<Pi agent 目录>/pi-plan-mode.json` | 该文件中任意 `defaultPlanTools` 数组（含 `[]`） |
+| Pi 内置 MCP `autoEnableCodemode` | `false`（搭配 `tool_search` 兜底） | `<Pi agent 目录>/mcp.json` | 全局或受信任项目 `.pi/mcp.json` 中的 `autoEnableCodemode`（`true`/`false`）；`--tools +codemode` 与 `defaultTools` 中的 `+codemode` 也始终保留 |
 
 - readseek：仅当原生二进制的 dylib 齐全时才写入默认值并注册 readseek；否则即使已有 `overrideTools` 设置也不接管，`read/edit/write` 保持 Pi built-ins，并提示 `brew install`，设置文件原样保留。要保留 built-ins，设置 `"readseek": { "overrideTools": [] }`；`grep` 不应加入该数组，它由 FFF 接管
 - pi-subagents：关闭其 `SubagentWorkflow`，避免每次启动出现 workflow 冲突 warning（见 [tintinweb/pi-subagents#283](https://github.com/tintinweb/pi-subagents/issues/283)）；设为 `true` 可强制两套 workflow 并存，不推荐
 - Workflow 关键词触发关闭不影响 `/workflows` 及已保存 workflow 的 slash commands
 - pi-plan-mode：没有这个默认值时，Plan 的自动策略只放行 Pi 原生 `read`/`grep`/`find`/`ls` 与受限 `bash`/`powershell`，而 `read`/`grep`/`find` 已被 readseek/FFF 取代，`/plan` 会拒绝这些检查工具。编辑类工具始终被拦截。会话内用 `/plan tools` 选择的工具优先于该默认值
 - pi-plan-mode 只读 `<Pi agent 目录>` 下的设置，没有 project 级覆盖层。preset 只写 `<Pi agent 目录>/pi-plan-mode.json`，且只在它是一个普通文件或还不存在时写；若该路径是符号链接（pi-plan-mode 用 `O_NOFOLLOW` 打开，本来就会忽略它）或只有旧的 `<Pi agent 目录>/plan-mode.json`，preset 一个字节都不写，旧文件继续生效。从旧版 preset 升级时，若普通文件 `pi-plan-mode.json` 的 `defaultPlanTools` 仍包含已下线的 `readSeek_def`/`_refs`/`_search`，preset 会将其就地替换为对应的 `mcp__readseek__*` 名称并保留其余配置与显式自定义（如 `[]`）。managed draft 需要 automatic 工具选择，并且 Pi 原生 `read`/`write`/`edit` 都处于激活状态；preset 写入的是显式工具列表，所以即使恢复了原生工具也不会开 draft，想要 draft 时在 `/plan tools` 里选
+- Pi 内置 MCP：未设置 `autoEnableCodemode` 时，preset 写入 `false` 到 `<Pi agent 目录>/mcp.json`（保留已有的 `mcpServers` 及其他字段，格式损坏或类型非法的文件原样不动），并在存在间接（`codemode`/`deferred`）MCP 工具且 `codemode` 未激活时自动激活 `tool_search` 兜底。若希望默认启用 `codemode`，可在 `mcp.json` 显式设 `"autoEnableCodemode": true` 或启动时传 `--tools +codemode`；移除 preset 后可按需删除 `mcp.json` 中的该字段
 - 修改上述配置后运行 `/reload`
 
 ## Preset maintenance skill
@@ -246,6 +248,7 @@ TUI 与 tool ownership（每个工具的确切 owner 以 `scripts/smoke-surface.
 - 启动 Pi 时显式设置的 `PI_CACHE_RETENTION=short` 不被 cache-optimizer 改成 long；cc-safety-net 的审计日志写在场景自己的临时 HOME，不写调用方的 `CC_SAFETY_NET_AUDIT_HOME`
 - cc-safety-net 拦截 `git reset --hard`、`rm -rf ~`、`bash -c 'git push --force …'`，放行 `git status`、`ls`、`rm -rf ./build`
 - 带自定义 proxy model 的 `models.json` 在 TUI 启动（cache-optimizer 加载）后逐字节不变
+- MCP 默认关闭 `autoEnableCodemode`：配置间接 MCP server 时自动写入 `autoEnableCodemode: false` 并启用 `tool_search` 兜底（无告警且可通过 `tool_search` 加载工具）；显式 `autoEnableCodemode: true`、`--tools +codemode`、项目级覆盖、不可信项目隔离及非法类型配置均按预期保留
 - 工具、命令集合及每个工具的 owner（`owners`）与 `scripts/smoke-surface.json` 快照一致，该快照是 tool ownership 的权威记录；有意变更时用 `npm run smoke -- --update` 更新快照，并在 diff 中审阅
 
 ## 发布
